@@ -53,3 +53,45 @@ vim.api.nvim_create_user_command("PostillaEdit", function(opts)
 end, {
 	nargs = 1,
 })
+
+vim.api.nvim_create_user_command("PostillaDiff", function(opts)
+	require("postilla").diff(opts.args ~= "" and opts.args or nil)
+end, {
+	nargs = "?",
+	complete = function(arg_lead)
+		return vim.tbl_filter(function(ref)
+			return vim.startswith(ref, arg_lead)
+		end, require("postilla").diff_refs())
+	end,
+})
+
+vim.api.nvim_create_user_command("PostillaDiffClose", function()
+	require("postilla").diff_close()
+end, {})
+
+vim.api.nvim_create_user_command("PostillaNextFile", function()
+	require("postilla").next_file()
+end, {})
+
+vim.api.nvim_create_user_command("PostillaPrevFile", function()
+	require("postilla").previous_file()
+end, {})
+
+vim.api.nvim_create_user_command("PostillaLayout", function(opts)
+	require("postilla").layout(opts.args ~= "" and opts.args or nil)
+end, {
+	nargs = "?",
+	complete = function(arg_lead)
+		return vim.tbl_filter(function(layout)
+			return vim.startswith(layout, arg_lead)
+		end, { "split", "unified" })
+	end,
+})
+
+vim.api.nvim_create_user_command("PostillaPanel", function()
+	require("postilla").toggle_panel()
+end, {})
+
+vim.api.nvim_create_user_command("PostillaReviewed", function()
+	require("postilla").toggle_reviewed()
+end, {})

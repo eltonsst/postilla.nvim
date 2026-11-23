@@ -1,3 +1,5 @@
+local icons = require("postilla.icons")
+
 local M = {}
 
 function M.format_virt_text(id, comment_text, start_line, end_line, stale)
@@ -26,7 +28,7 @@ function M.format_virt_text(id, comment_text, start_line, end_line, stale)
 		range = string.format(" [%d-%d]", start_line, end_line)
 	end
 
-	local icon = stale and "⚠" or "💬"
+	local icon = stale and icons.get().stale or icons.get().comment
 	return icon .. " " .. id .. range .. ". " .. preview
 end
 
@@ -48,7 +50,7 @@ function M.place(comment, namespace, options)
 	local style = options and options.style or "eol"
 	if style == "virtual_line" then
 		return vim.api.nvim_buf_set_extmark(comment.bufnr, namespace, marker_line - 1, 0, {
-			virt_lines = { { { "  └─ " .. virt_text_label, highlight } } },
+			virt_lines = { { { "  " .. icons.get().connector .. " " .. virt_text_label, highlight } } },
 			virt_lines_above = false,
 		})
 	end

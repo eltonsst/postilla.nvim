@@ -20,6 +20,7 @@ function M.check()
 	else
 		vim.health.warn("git executable not found", {
 			"Project-relative paths will fall back to Neovim's current working directory.",
+			":PostillaDiff needs git and will not work.",
 		})
 	end
 

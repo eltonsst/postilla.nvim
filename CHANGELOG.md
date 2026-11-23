@@ -11,11 +11,36 @@
 - Next and previous comment navigation with optional keymaps.
 - Review preview with source jumps and non-destructive export.
 - Virtual-line markers and clearer comment-editor controls.
+- Diff review with `:PostillaDiff [revision]`: a files panel, the old version,
+  and the working file side by side in a separate tab.
+- Branch reviews compare against the commit where the branch forked, as a
+  pull request does.
+- Comments on deleted lines, exported as `(-)` records with old line numbers.
+  Comments on added or changed lines are exported as `(+)` records.
+- Reviewed marks per file that clear when the file changes again.
+- `:PostillaNextFile`, `:PostillaPrevFile`, `:PostillaReviewed`, and
+  `:PostillaDiffClose`, with optional keymaps.
+- `:PostillaPanel` to hide the files panel and give its space to the diff.
+- File groups in the panel (Implementation, Tests, Documentation,
+  Generated) that can be folded, set by path, generated-code headers, or
+  `.gitattributes`. `diff.group_files = false` keeps a flat list.
+- An `icons` option with a plain-text `"ascii"` preset and per-symbol
+  overrides.
+- A `g?` help window in the files panel, and `diff.panel_keys` to change or
+  disable the panel's keys.
+- A unified diff layout next to the split one. `:PostillaLayout` switches
+  between them, and `diff.layout` sets the default.
+- Removed lines are coloured as removed and added lines as added in both
+  layouts, using the colorscheme's diff colours.
 
 ### Changed
 
+- Floating windows follow the `winborder` option when it is set, instead of
+  always using a rounded border.
 - `:PostillaDone` remains the finishing action; `:PostillaExport` now copies
   and saves feedback without clearing the active session.
+- Session files use schema version 4, which adds the diff review and the side
+  of each comment. Older session files still load.
 
 ## v0.2.0 - 2026-08-12
 

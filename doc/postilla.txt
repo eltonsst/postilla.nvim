@@ -8,8 +8,9 @@ CONTENTS                                          *postilla-contents*
   3. Setup..................................|postilla-setup|
   4. Commands...............................|postilla-commands|
   5. Workflow...............................|postilla-workflow|
-  6. Healthcheck............................|postilla-health|
-  7. Migration..............................|postilla-migration|
+  6. Diff review............................|postilla-diff|
+  7. Healthcheck............................|postilla-health|
+  8. Migration..............................|postilla-migration|
 
 ==============================================================================
 OVERVIEW                                          *postilla-overview*
@@ -32,12 +33,16 @@ active session path.
 REQUIREMENTS                                      *postilla-requirements*
 
 - Neovim 0.10 or newer
-- Git is optional, but recommended for project-relative paths
+- Git is optional, but recommended for project-relative paths. The diff
+  review (|postilla-diff|) requires it.
 - Clipboard support is optional, but recommended for :PostillaDone
 
 If Git is unavailable or the current file is outside a Git repository,
 postilla.nvim falls back to Neovim's current working directory when building
 relative file paths.
+
+Floating windows use the 'winborder' option when it is set (Neovim 0.11 or
+newer) and a rounded border otherwise.
 
 If clipboard support is unavailable, :PostillaDone still writes the generated
 annotations under Neovim's state directory.
@@ -65,6 +70,13 @@ Default configuration:
     keymap = nil,
     next_keymap = nil,
     previous_keymap = nil,
+    diff_keymap = nil,
+    next_file_keymap = nil,
+    previous_file_keymap = nil,
+    reviewed_keymap = nil,
+    panel_keymap = nil,
+    layout_keymap = nil,
+    icons = "default",
     state_dir = nil,
     marker = {
       style = "virtual_line",
@@ -73,6 +85,13 @@ Default configuration:
       layout = "bottom",
       height = 10,
       width = 80,
+    },
+    diff = {
+      base = "HEAD",
+      layout = "split",
+      panel_width = 40,
+      group_files = true,
+      panel_keys = {},
     },
   })
 <
@@ -94,6 +113,39 @@ next_keymap~
 previous_keymap~
     Optional Normal-mode mapping for :PostillaPrev.
 
+						*postilla-diff_keymap*
+diff_keymap~
+    Optional Normal-mode mapping for :PostillaDiff.
+
+						*postilla-next_file_keymap*
+next_file_keymap~
+    Optional Normal-mode mapping for :PostillaNextFile.
+
+						*postilla-previous_file_keymap*
+previous_file_keymap~
+    Optional Normal-mode mapping for :PostillaPrevFile.
+
+						*postilla-reviewed_keymap*
+reviewed_keymap~
+    Optional Normal-mode mapping for :PostillaReviewed.
+
+						*postilla-panel_keymap*
+panel_keymap~
+    Optional Normal-mode mapping for :PostillaPanel.
+
+						*postilla-layout_keymap*
+layout_keymap~
+    Optional Normal-mode mapping for :PostillaLayout.
+
+						*postilla-icons*
+icons~
+    The symbols Postilla draws. "default" uses emoji and Unicode symbols,
+    "ascii" uses plain text. A table replaces single symbols: >
+      icons = { comment = "#", reviewed = "x" }
+<    The symbols are comment, stale, current, reviewed, expanded, collapsed,
+    arrow, separator, and connector. The table may set preset = "ascii" to
+    start from the plain-text set.
+
                                                         *postilla-state_dir*
 state_dir~
     Optional override for Postilla's Neovim state directory.
@@ -108,6 +160,16 @@ comment_window~
     Configures the comment editor. layout accepts "bottom" (the default) or
     "float". height controls the split or floating-window height. width is
     used by the floating layout.
+
+						*postilla-diff-options*
+diff~
+    Configures the diff review. base is the revision :PostillaDiff compares
+    against when called without an argument ("HEAD" by default). layout is
+    the layout a review starts with, "split" (the default) or "unified".
+    panel_width is the width of the files panel. group_files groups the
+    panel by kind of file (true by default); see |postilla-diff-groups|.
+    panel_keys replaces the keys of the files panel; see
+    |postilla-panel-keys|.
 
 ==============================================================================
 COMMANDS                                          *postilla-commands*
@@ -181,6 +243,39 @@ COMMANDS                                          *postilla-commands*
 >
   :PostillaDelete R1
 <
+						*:PostillaDiff*
+:PostillaDiff [revision]~
+    Open the diff review against a revision, "HEAD" by default. See
+    |postilla-diff|. When the review is already open, focus it. With another
+    revision, start a new review against it.
+
+						*:PostillaDiffClose*
+:PostillaDiffClose~
+    Close the diff review tab. Comments and reviewed marks are kept.
+
+						*:PostillaNextFile*
+:PostillaNextFile~
+    Show the next changed file in the diff review. Wraps at the end.
+
+						*:PostillaPrevFile*
+:PostillaPrevFile~
+    Show the previous changed file. Wraps at the beginning.
+
+						*:PostillaReviewed*
+:PostillaReviewed~
+    Mark the file shown in the diff as reviewed and show the next file that
+    is not reviewed yet. Run it again on a reviewed file to clear the mark.
+
+						*:PostillaLayout*
+:PostillaLayout [split|unified]~
+    Choose the layout of the diff review. Without an argument, switch to the
+    other layout. The cursor stays on the same line of the same file. The
+    choice is kept until the review ends. See |postilla-diff-layouts|.
+
+						*:PostillaPanel*
+:PostillaPanel~
+    Show or hide the files panel of the diff review. The diff windows share
+    the freed space. The choice is kept until the review ends.
 
 ==============================================================================
 WORKFLOW                                          *postilla-workflow*
@@ -204,6 +299,118 @@ deleted lines. Restored sessions locate the exact reviewed text again and use
 its saved context to resolve duplicates. A warning marker means that the text
 changed or its location is ambiguous. Preview and export are blocked until the
 stale comment is deleted and recreated.
+
+==============================================================================
+DIFF REVIEW                                       *postilla-diff*
+
+:PostillaDiff opens a separate tab with three windows:
+
+- a files panel listing every file that differs between the base revision and
+  the working tree, including untracked files
+- the old version of the selected file, read-only
+- the working file, which can still be edited
+
+The base is the commit where the given revision and HEAD forked, as in a pull
+request. Commits that landed on the other branch afterwards are not shown. The
+base is fixed when the review starts, so the old version stays the same while
+the review is open. Uncommitted changes in the working tree are included.
+
+Comments work in both diff windows. Where the comment lands depends on the
+line:
+
+- A removed or changed line in the old version is exported as a "(-)" record
+  with the line number of the old version. These comments never become stale.
+- An unchanged line in the old version still exists in the working file. The
+  comment is attached there and follows later edits.
+- An added or changed line in the working file is exported as a "(+)" record.
+- Any other line in the working file is exported as a "( )" record.
+>
+  ## store.go:18 (-)
+  Do not remove this validation.
+<
+						*postilla-diff-layouts*
+The diff has two layouts:
+
+- "split" shows the old version and the working file side by side, using
+  Neovim's diff mode. The working file is the real buffer, so it can be
+  edited and language servers work in it.
+- "unified" shows one read-only buffer with every line of the diff: unchanged
+  lines once, removed lines above the added lines that replace them. The old
+  and new line numbers are shown in front of each line.
+
+Both layouts show the whole file with unchanged regions folded. Use the usual
+fold commands, such as |zo| and |zR|, to see more.
+
+In the unified layout the buffer only displays the diff. A comment is stored
+against the old version or the working file, depending on the selected lines:
+
+- Removed lines, with or without unchanged lines around them: the old
+  version, exported as "(-)".
+- A selection that contains added lines: the working file, exported as "(+)".
+  Removed lines inside the selection are left out of the range.
+- Unchanged lines only: the working file, exported as "( )".
+
+The unified layout is drawn from the file on disk and unsaved edits in its
+buffer. It is drawn again when the file is written or changed outside Neovim,
+and by R in the files panel.
+
+						*postilla-panel-keys*
+Files panel mappings, with the name of each action:
+
+  <CR>, o    open            Open the file's diff. On a group heading, fold
+                             the group
+  r          reviewed        Mark the file as reviewed, or clear the mark
+  H          hide_reviewed   Hide or show reviewed files
+  R          refresh         Reload the changed files
+  q          close           Close the diff review
+  g?         help            Show the keys in use and the main commands
+
+Change the keys with the diff.panel_keys option. Each action takes one key, a
+list of keys, or false to turn it off: >
+  diff = {
+    panel_keys = { open = { "<CR>", "l" }, reviewed = "m" },
+  }
+<
+
+						*postilla-diff-groups*
+The panel lists the files in four groups: Implementation, Tests,
+Documentation, and Generated. Each heading shows the reviewed and total number
+of files. Folding a group hides its files, and :PostillaNextFile,
+:PostillaPrevFile, and :PostillaReviewed skip them. Showing a file from a
+folded group, for example by jumping to a comment, opens the group again.
+
+The group of a file comes from, in this order:
+
+1. A git attribute: review-implementation, review-test,
+   review-documentation, review-generated, linguist-generated, or
+   linguist-documentation.
+2. The path: lock files, generated-code suffixes, and vendor directories are
+   Generated; test file names and test directories are Tests; Markdown files,
+   README, LICENSE, and doc directories are Documentation.
+3. The first lines of the file: a "Code generated ... DO NOT EDIT" or
+   "@generated" notice makes it Generated.
+
+Everything else is Implementation.
+
+Closing the panel window only hides the panel; :PostillaPanel brings it back.
+Closing either diff window closes the whole review tab.
+
+A reviewed mark holds until the file changes again. Inside a file, use the
+built-in |]c| and |[c| to move between changes.
+
+Lines that exist only in the old version are coloured as removed, and lines
+that exist only in the working file as added. The colours come from the
+colorscheme's DiffDelete and DiffAdd groups. Override them with the
+PostillaDiffRemoved, PostillaDiffRemovedText, PostillaDiffAdded,
+PostillaDiffAddedText, and PostillaDiffFiller highlight groups.
+
+Markers use the "eol" style in buffers shown in the diff, whatever
+|postilla-marker| says, because a virtual line would push the two sides out of
+alignment.
+
+Jumping to a comment on a deleted line with :PostillaNext, :PostillaPrev, or
+:PostillaPreview reopens the diff review on that file. The review and its
+reviewed marks are saved with the session and restored by :PostillaStart.
 
 ==============================================================================
 HEALTHCHECK                                       *postilla-health*

@@ -7,10 +7,14 @@ function M.project_root_for_current_buffer()
 	return paths.project_root_for(vim.api.nvim_buf_get_name(0))
 end
 
-function M.capture(context_lines, start_line, end_line)
-	local bufnr = vim.api.nvim_get_current_buf()
+--- Capture the reviewed lines and their context. Without options it reads
+--- the current buffer. options.bufnr selects another buffer, and options.root
+--- and options.file replace the path derived from the buffer name.
+function M.capture(context_lines, start_line, end_line, options)
+	options = options or {}
+	local bufnr = options.bufnr or vim.api.nvim_get_current_buf()
 	local path = vim.api.nvim_buf_get_name(bufnr)
-	local root = paths.project_root_for(path)
+	local root = options.root or paths.project_root_for(path)
 	local line_count = vim.api.nvim_buf_line_count(bufnr)
 	local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
 	local first_line = math.min(math.max(start_line or cursor_line, 1), line_count)
@@ -30,7 +34,7 @@ function M.capture(context_lines, start_line, end_line)
 	return {
 		bufnr = bufnr,
 		root = root,
-		file = paths.relative_path(root, path),
+		file = options.file or paths.relative_path(root, path),
 		line = first_line,
 		start_line = first_line,
 		end_line = is_range and last_line or nil,

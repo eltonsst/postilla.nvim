@@ -1,3 +1,5 @@
+local blobs = require("postilla.blobs")
+local review_model = require("postilla.review")
 local storage = require("postilla.storage")
 
 local M = {}
@@ -19,6 +21,8 @@ function M.serializable_comments(comments)
 			end_line = comment.end_line,
 			change_type = comment.change_type or " ",
 			scope = comment.scope or "line",
+			side = comment.side == "old" and "old" or nil,
+			base = comment.side == "old" and comment.base or nil,
 			target = comment.target,
 			fingerprint = comment.fingerprint,
 			context_before = comment.context_before,
@@ -31,16 +35,17 @@ function M.serializable_comments(comments)
 end
 
 function M.save(state)
-	if not state.root or #state.comments == 0 then
+	if not state.root or (#state.comments == 0 and not state.review) then
 		return
 	end
 
 	local path = M.path(state.root)
 	local data = {
-		version = 3,
+		version = 4,
 		root = state.root,
 		next_id = state.next_id,
 		comments = M.serializable_comments(state.comments),
+		review = state.review and review_model.serialize(state.review) or nil,
 	}
 
 	local saved, save_error = storage.write_json(path, data)
@@ -74,6 +79,18 @@ function M.buffer_for_file(root, file)
 	vim.fn.bufload(bufnr)
 
 	return bufnr
+end
+
+--- Return the buffer a comment belongs to: the old version of the file for
+--- comments on the old side of a diff, the working file otherwise.
+function M.buffer_for_comment(comment)
+	if comment.side == "old" then
+		if not comment.base then
+			return nil
+		end
+		return (blobs.buffer(comment.root, comment.base, comment.file))
+	end
+	return M.buffer_for_file(comment.root, comment.file)
 end
 
 function M.load(root, state, restore_extmark)
@@ -114,6 +131,8 @@ function M.load(root, state, restore_extmark)
 			end_line = saved_comment.end_line,
 			change_type = saved_comment.change_type or " ",
 			scope = saved_comment.scope or "line",
+			side = saved_comment.side == "old" and "old" or nil,
+			base = saved_comment.base,
 			target = saved_comment.target,
 			fingerprint = saved_comment.fingerprint,
 			context_before = saved_comment.context_before or {},
@@ -121,12 +140,18 @@ function M.load(root, state, restore_extmark)
 			comment = saved_comment.comment or "",
 		}
 
-		comment.bufnr = M.buffer_for_file(comment.root, comment.file)
+		comment.bufnr = M.buffer_for_comment(comment)
 		restore_extmark(comment)
 		table.insert(state.comments, comment)
 	end
 
-	return #state.comments > 0
+	local review, review_error = review_model.restore(root, data.review)
+	if review_error then
+		vim.notify(string.format("Could not restore the Postilla diff review: %s", review_error), vim.log.levels.WARN)
+	end
+	state.review = review
+
+	return #state.comments > 0 or state.review ~= nil
 end
 
 return M

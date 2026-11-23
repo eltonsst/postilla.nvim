@@ -40,6 +40,6 @@ jobs:
             +'helptags doc' \
             +'help postilla' \
             +'checkhealth postilla' \
-            +'lua for _, command in ipairs({ "PostillaStart", "PostillaStatus", "PostillaNext", "PostillaPrev", "PostillaPreview", "PostillaExport", "PostillaAbort" }) do vim.cmd(command) end' \
+            +'lua for _, command in ipairs({ "PostillaStart", "PostillaStatus", "PostillaNext", "PostillaPrev", "PostillaPreview", "PostillaExport", "PostillaDiff", "PostillaNextFile", "PostillaPrevFile", "PostillaReviewed", "PostillaPanel", "PostillaLayout", "PostillaDiffClose", "PostillaAbort" }) do vim.cmd(command) end' \
             +qa
           test ! -e .local-review
