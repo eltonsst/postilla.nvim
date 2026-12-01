@@ -91,6 +91,7 @@ Default configuration:
       layout = "split",
       panel_width = 40,
       group_files = true,
+      fold_unchanged = true,
       panel_keys = {},
     },
   })
@@ -143,8 +144,11 @@ icons~
     "ascii" uses plain text. A table replaces single symbols: >
       icons = { comment = "#", reviewed = "x" }
 <    The symbols are comment, stale, current, reviewed, expanded, collapsed,
-    arrow, separator, and connector. The table may set preset = "ascii" to
-    start from the plain-text set.
+    arrow, separator, connector, and fold. The table may set
+    preset = "ascii" to start from the plain-text set. filetype = false
+    hides the file-type icons that the files panel takes from mini.icons or
+    nvim-web-devicons when one of them is installed; the "ascii" preset hides
+    them too.
 
                                                         *postilla-state_dir*
 state_dir~
@@ -166,10 +170,12 @@ diff~
     Configures the diff review. base is the revision :PostillaDiff compares
     against when called without an argument ("HEAD" by default). layout is
     the layout a review starts with, "split" (the default) or "unified".
-    panel_width is the width of the files panel. group_files groups the
+    panel_width is the width of the files panel in columns, or a share of
+    the editor width when below 1, such as 0.25. group_files groups the
     panel by kind of file (true by default); see |postilla-diff-groups|.
     panel_keys replaces the keys of the files panel; see
-    |postilla-panel-keys|.
+    |postilla-panel-keys|. fold_unchanged folds the unchanged lines around
+    the changes (true by default); false shows every file fully expanded.
 
 ==============================================================================
 COMMANDS                                          *postilla-commands*
@@ -246,8 +252,10 @@ COMMANDS                                          *postilla-commands*
 						*:PostillaDiff*
 :PostillaDiff [revision]~
     Open the diff review against a revision, "HEAD" by default. See
-    |postilla-diff|. When the review is already open, focus it. With another
-    revision, start a new review against it.
+    |postilla-diff|. While the review is open, running it from a changed
+    file, for example after |gf| in the unified layout, shows that file's diff
+    at the cursor's line; from any other buffer it goes back to the review as
+    it was left. With another revision, start a new review against it.
 
 						*:PostillaDiffClose*
 :PostillaDiffClose~
@@ -314,6 +322,8 @@ The base is the commit where the given revision and HEAD forked, as in a pull
 request. Commits that landed on the other branch afterwards are not shown. The
 base is fixed when the review starts, so the old version stays the same while
 the review is open. Uncommitted changes in the working tree are included.
+When the checkout no longer contains the base, for example after switching
+branches or a rebase, the review starts again from the same revision name.
 
 Comments work in both diff windows. Where the comment lands depends on the
 line:
@@ -336,10 +346,14 @@ The diff has two layouts:
   edited and language servers work in it.
 - "unified" shows one read-only buffer with every line of the diff: unchanged
   lines once, removed lines above the added lines that replace them. The old
-  and new line numbers are shown in front of each line.
+  and new line numbers are shown in front of each line, and the changed part
+  of a line that was edited is highlighted more strongly. Whitespace markers
+  from 'list' are hidden, and a folded region only says how many unchanged
+  lines it hides.
 
 Both layouts show the whole file with unchanged regions folded. Use the usual
-fold commands, such as |zo| and |zR|, to see more.
+fold commands, such as |zo| and |zR|, to see more, or |zi| to turn folding on
+and off. Set diff.fold_unchanged = false to start with every file expanded.
 
 In the unified layout the buffer only displays the diff. A comment is stored
 against the old version or the working file, depending on the selected lines:
@@ -350,6 +364,15 @@ against the old version or the working file, depending on the selected lines:
   Removed lines inside the selection are left out of the range.
 - Unchanged lines only: the working file, exported as "( )".
 
+The unified buffer only shows the diff: it cannot be edited and no language
+server attaches to it. These keys reach the working file instead:
+
+  K          Documentation from the working file's language server, for
+             unchanged and added lines
+  gf         Open the working file at this line in the tab the review was
+             opened from, to edit it with every usual tool
+  ]c, [c     Next or previous change
+
 The unified layout is drawn from the file on disk and unsaved edits in its
 buffer. It is drawn again when the file is written or changed outside Neovim,
 and by R in the files panel.
@@ -359,6 +382,8 @@ Files panel mappings, with the name of each action:
 
   <CR>, o    open            Open the file's diff. On a group heading, fold
                              the group
+  double-click
+             click           Same as open, with the mouse
   r          reviewed        Mark the file as reviewed, or clear the mark
   H          hide_reviewed   Hide or show reviewed files
   R          refresh         Reload the changed files
@@ -371,6 +396,12 @@ list of keys, or false to turn it off: >
     panel_keys = { open = { "<CR>", "l" }, reviewed = "m" },
   }
 <
+The click action uses <2-LeftMouse>, so a single click only moves the cursor.
+Set click = "<LeftRelease>" to open files with a single click. Mouse actions
+need the 'mouse' option, which Neovim enables by default.
+
+Each line of the panel shows the file name, then its directory, dimmed and
+shortened from the left, and the comment and line counts on the right.
 
 						*postilla-diff-groups*
 The panel lists the files in four groups: Implementation, Tests,
@@ -398,11 +429,20 @@ Closing either diff window closes the whole review tab.
 A reviewed mark holds until the file changes again. Inside a file, use the
 built-in |]c| and |[c| to move between changes.
 
+A session (|:mksession|, |:restart|) only keeps the names of Postilla's
+buffers. When a session is loaded with the review tab in it, Postilla closes
+that tab and opens the review again from its own saved state.
+
 Lines that exist only in the old version are coloured as removed, and lines
 that exist only in the working file as added. The colours come from the
 colorscheme's DiffDelete and DiffAdd groups. Override them with the
 PostillaDiffRemoved, PostillaDiffRemovedText, PostillaDiffAdded,
 PostillaDiffAddedText, and PostillaDiffFiller highlight groups.
+
+In the unified layout, line numbers of changed lines use the normal text
+colour on the line's tint (PostillaDiffAddedNr, PostillaDiffRemovedNr), and
+the number of the cursor's line uses |hl-CursorLineNr| (PostillaDiffCursorNr),
+as in the number column of a normal buffer.
 
 Markers use the "eol" style in buffers shown in the diff, whatever
 |postilla-marker| says, because a virtual line would push the two sides out of

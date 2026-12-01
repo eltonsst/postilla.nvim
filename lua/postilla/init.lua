@@ -43,6 +43,7 @@ local config = {
 		layout = "split",
 		panel_width = 40,
 		group_files = true,
+		fold_unchanged = true,
 		panel_keys = {},
 	},
 }
@@ -340,6 +341,21 @@ end
 
 local review_handlers
 
+-- With nothing to show against HEAD, the usual intent is to review the branch,
+-- so point at the default branch when the current one has commits of its own.
+local function no_changes_message(root, review)
+	if review.base_ref ~= "HEAD" then
+		return string.format("Postilla: no changes against %s (%s)", review.base_ref, review.base:sub(1, 7))
+	end
+
+	local branch = git.default_branch(root) or (git.resolve(root, "main") and "main")
+	local head = git.resolve(root, "HEAD")
+	if branch and head and git.merge_base(root, branch, "HEAD") ~= head then
+		return string.format("Postilla: no uncommitted changes. To review this branch, run :PostillaDiff %s", branch)
+	end
+	return "Postilla: no uncommitted changes"
+end
+
 --- Reload the changed files of a review, grouped as configured.
 local function load_review_files(review)
 	review.group_files = config.diff.group_files ~= false
@@ -361,6 +377,7 @@ local function open_review_file(file, options)
 		panel_keys = config.diff.panel_keys,
 		panel_hidden = state.review.panel_hidden,
 		layout = state.review.layout or config.diff.layout,
+		fold_unchanged = config.diff.fold_unchanged,
 	})
 	local shown = view.show_file(file, options)
 	save_session()
@@ -480,9 +497,14 @@ function M.setup(opts)
 	end
 end
 
-function M.start()
+--- Start or restore a review session. options.quiet skips the messages, for
+--- sessions that start on their own, for example with the first comment.
+function M.start(options)
+	local quiet = options and options.quiet
 	if state.active then
-		vim.notify("Postilla session already active", vim.log.levels.INFO)
+		if not quiet then
+			vim.notify("Postilla session already active", vim.log.levels.INFO)
+		end
 		return
 	end
 
@@ -490,6 +512,9 @@ function M.start()
 	local root = location.project_root_for_current_buffer()
 
 	if session.load(root, state, restore_extmark) then
+		if quiet then
+			return
+		end
 		vim.notify(
 			string.format(
 				"Restored Postilla session with %d comment(s)%s",
@@ -502,12 +527,14 @@ function M.start()
 	end
 
 	state.root = root
-	vim.notify("Postilla session started", vim.log.levels.INFO)
+	if not quiet then
+		vim.notify("Postilla session started", vim.log.levels.INFO)
+	end
 end
 
 function M.comment(start_line, end_line)
 	if not state.active then
-		M.start()
+		M.start({ quiet = true })
 	end
 
 	local review_location = capture_location(start_line, end_line)
@@ -530,11 +557,18 @@ end
 
 --- Open the diff review: every file changed against a base revision, with
 --- the old version and the working file side by side.
-function M.diff(base_ref)
+--- options.resume shows the file the review was on last, instead of the file
+--- in the current window.
+---
+--- Messages are kept to one line, so they never need "Press ENTER".
+function M.diff(base_ref, options)
 	local origin_path = vim.api.nvim_buf_get_name(0)
+	local origin_line = vim.api.nvim_win_get_cursor(0)[1]
+	local reopening = state.review ~= nil and view.is_open()
+	local resume = options and options.resume
 
 	if not state.active then
-		M.start()
+		M.start({ quiet = true })
 	end
 
 	local root = state.root or location.project_root_for_current_buffer()
@@ -544,14 +578,24 @@ function M.diff(base_ref)
 	end
 
 	local review = state.review
-	if not review or (base_ref and base_ref ~= review.base_ref) then
-		local created, resolve_error = review_model.new(root, base_ref or config.diff.base)
+	local requested = base_ref or (review and review.base_ref) or config.diff.base
+	-- A saved review is reused only while its starting commit is still in the
+	-- history of the checkout. After a branch switch or a rebase it would
+	-- compare two branches, so start again from the same revision name.
+	local moved = review ~= nil and not git.is_ancestor(root, review.base, "HEAD")
+	local changed_base = review ~= nil and base_ref ~= nil and base_ref ~= review.base_ref
+	if not review or moved or changed_base then
+		local created, resolve_error = review_model.new(root, requested)
 		if not created then
-			vim.notify(
-				string.format("Could not resolve %s: %s", base_ref or config.diff.base, resolve_error),
-				vim.log.levels.ERROR
-			)
+			vim.notify(string.format("Could not resolve %s: %s", requested, resolve_error), vim.log.levels.ERROR)
 			return false
+		end
+		if review then
+			-- Keep how the review is shown; the reviewed marks belong to the old base.
+			created.layout = review.layout
+			created.panel_hidden = review.panel_hidden
+			created.hide_reviewed = review.hide_reviewed
+			created.collapsed = review.collapsed
 		end
 		review = created
 	end
@@ -562,21 +606,129 @@ function M.diff(base_ref)
 		return false
 	end
 	if #files == 0 then
+		if moved then
+			-- The saved review belongs to another branch, and there is nothing to
+			-- show here, so forget it instead of checking again every time.
+			state.review = nil
+			if #state.comments == 0 then
+				session.delete(root)
+			else
+				save_session()
+			end
+		end
 		view.refresh_panel()
-		vim.notify(string.format("No changes against %s", review.base_ref), vim.log.levels.INFO)
+		vim.notify(no_changes_message(root, review), vim.log.levels.INFO)
 		return false
+	end
+
+	if moved and not changed_base then
+		vim.notify(
+			string.format(
+				"Postilla: %s is not on this branch any more, comparing against %s (%s) instead",
+				state.review.base:sub(1, 7),
+				review.base_ref,
+				review.base:sub(1, 7)
+			),
+			vim.log.levels.INFO
+		)
 	end
 
 	state.review = review
 	state.root = root
 
+	-- From a working file in the review, show its diff. When the review is
+	-- already open, for example after gf, show it at the line the cursor is on;
+	-- this also redraws edits made meanwhile. A new review starts at the first
+	-- change.
 	local relative_path = origin_path ~= "" and paths.relative_path(root, origin_path) or nil
-	local file = (relative_path and review_model.find(review, relative_path))
-		or (review.current and review_model.find(review, review.current))
+	local origin_file = not resume and relative_path and review_model.find(review, relative_path)
+	if origin_file and review_model.new_path(origin_file) then
+		return open_review_file(origin_file, reopening and { focus = "new", line = origin_line } or nil)
+	end
+
+	-- From anywhere else, go back to the open review as it was left.
+	if reopening and state.review == review and view.current_file() then
+		view.focus()
+		return true
+	end
+
+	local file = (review.current and review_model.find(review, review.current))
 		or review_model.next_unreviewed(review)
 		or files[1]
 
 	return open_review_file(file)
+end
+
+-- A buffer that a session restore created from the name of one of Postilla's
+-- buffers. Sessions keep names, not content, so it is empty.
+local function is_session_stub(bufnr)
+	return vim.startswith(vim.api.nvim_buf_get_name(bufnr), "postilla://") and not vim.b[bufnr].postilla_buffer
+end
+
+local function is_empty_unnamed(bufnr)
+	return vim.api.nvim_buf_get_name(bufnr) == ""
+		and not vim.bo[bufnr].modified
+		and vim.api.nvim_buf_line_count(bufnr) == 1
+		and vim.api.nvim_buf_get_lines(bufnr, 0, 1, false)[1] == ""
+end
+
+--- Clean up after a session restore, for example by :restart or :source of a
+--- :mksession file. The diff review tab comes back as empty windows, so close
+--- it and open the review again from Postilla's own saved state.
+function M.restore_after_session()
+	local current_tab = vim.api.nvim_get_current_tabpage()
+	local stale_tabs = {}
+	local stale_buffers = {}
+	local review_was_current = false
+
+	for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+		local windows = vim.api.nvim_tabpage_list_wins(tab)
+		local stale = false
+		for _, winid in ipairs(windows) do
+			stale = stale or is_session_stub(vim.api.nvim_win_get_buf(winid))
+		end
+		if stale then
+			table.insert(stale_tabs, tab)
+			review_was_current = review_was_current or tab == current_tab
+			for _, winid in ipairs(windows) do
+				stale_buffers[vim.api.nvim_win_get_buf(winid)] = true
+			end
+		end
+	end
+
+	if #stale_tabs == 0 then
+		return false
+	end
+
+	if #stale_tabs == #vim.api.nvim_list_tabpages() then
+		vim.cmd.tabnew()
+	end
+	for _, tab in ipairs(stale_tabs) do
+		if vim.api.nvim_tabpage_is_valid(tab) then
+			pcall(vim.cmd.tabclose, { args = { vim.api.nvim_tabpage_get_number(tab) }, bang = true })
+		end
+	end
+
+	-- Remove the empty buffers the session made for the review windows. Real
+	-- files that were open in the review stay.
+	for bufnr in pairs(stale_buffers) do
+		if
+			vim.api.nvim_buf_is_valid(bufnr)
+			and #vim.fn.win_findbuf(bufnr) == 0
+			and (is_session_stub(bufnr) or is_empty_unnamed(bufnr))
+		then
+			pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+		end
+	end
+
+	local root = state.root or location.project_root_for_current_buffer()
+	if vim.fn.filereadable(session.path(root)) ~= 1 or not M.diff(nil, { resume = true }) then
+		return true
+	end
+	if not review_was_current then
+		view.focus_origin()
+	end
+	return true
 end
 
 function M.diff_close()

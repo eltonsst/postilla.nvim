@@ -28,6 +28,8 @@
   overrides.
 - A `g?` help window in the files panel, and `diff.panel_keys` to change or
   disable the panel's keys.
+- Double-click in the files panel opens a file or folds a group. A single
+  click can do the same with `panel_keys = { click = "<LeftRelease>" }`.
 - A unified diff layout next to the split one. `:PostillaLayout` switches
   between them, and `diff.layout` sets the default.
 - Removed lines are coloured as removed and added lines as added in both
@@ -35,6 +37,35 @@
 
 ### Changed
 
+- Files panel lines show the file name first, with a file-type icon when
+  mini.icons or nvim-web-devicons is installed, then the directory dimmed and
+  shortened from the left, and the comment and line counts aligned on the
+  right.
+- The files panel title is shorter, so it fits the default width.
+- The unified layout looks closer to a pull-request page: changed words are
+  highlighted, whitespace markers are hidden, and folds show how many
+  unchanged lines they hide.
+- In the unified layout, `K` shows documentation from the working file's
+  language server, `gf` opens the working file at the same line to edit it,
+  and `]c` / `[c` jump between changes. `:PostillaDiff` from that file goes
+  back to the review at the same line.
+- Line numbers of changed lines in the unified layout use the normal text
+  colour, so they stay readable on the diff tint, and the cursor's line number
+  is highlighted like in a normal buffer.
+- `diff.panel_width` also accepts a share of the editor width, such as `0.25`.
+- `diff.fold_unchanged = false` shows whole files in the diff review instead
+  of folding the unchanged lines.
+- A session restore, such as `:restart`, reopens the diff review instead of
+  leaving empty windows.
+- A saved review whose base is no longer in the checkout's history, after a
+  branch switch or a rebase, starts again from the same revision name instead
+  of comparing two branches. When there is nothing to show, the saved review is
+  dropped instead of being checked again on every start.
+- `:PostillaDiff` reports in one line, so Neovim doesn't ask to press ENTER.
+  With no uncommitted changes it suggests `:PostillaDiff <default branch>`
+  to review the branch, and sessions that start on their own stay quiet.
+- Review buffers keep their names when two repositories have a file with the
+  same path, and the files panel is named `postilla://files`.
 - Floating windows follow the `winborder` option when it is set, instead of
   always using a rounded border.
 - `:PostillaDone` remains the finishing action; `:PostillaExport` now copies

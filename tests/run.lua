@@ -791,9 +791,9 @@ test("renders the files panel with status, counts, and review state", function()
 		end,
 	})
 
-	assert_equal("  ✓ M a.lua  +3 -1  💬 2", lines[1])
-	assert_equal("●   R moved.lua → renamed.lua", lines[2])
-	assert_equal("    D gone.lua  -4", lines[3])
+	assert_equal("✓ M a.lua  💬 2  +3 -1", lines[1])
+	assert_equal("● R renamed.lua", lines[2])
+	assert_equal("  D gone.lua  -4", lines[3])
 	assert_equal(files[3], line_files[3])
 	assert_true(#highlights > 0)
 	assert_equal("  No changed files", panel.render({})[1])
@@ -848,7 +848,7 @@ test("renders the files panel with a heading per group and folded groups", funct
 	})
 
 	assert_equal(
-		"▾ Implementation  1/2|  ✓ M main.go|●   A util.go|▾ Tests  0/1|    M main_test.go|▸ Generated  0/1",
+		"▾ Implementation  1/2|✓ M main.go|● A util.go|▾ Tests  0/1|  M main_test.go|▸ Generated  0/1",
 		table.concat(lines, "|")
 	)
 	assert_equal("implementation", line_groups[1])
@@ -938,7 +938,9 @@ test("lists files by path without headings when grouping is off", function()
 
 	assert_equal("README.md", state.review.files[1].path)
 	vim.cmd("wincmd t")
-	assert_equal("    M README.md  +1", vim.api.nvim_buf_get_lines(0, 0, 1, false)[1])
+	local first_line = vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]
+	assert_true(first_line:find("^  M README%.md%s+%+1$") ~= nil, first_line)
+	assert_equal(vim.api.nvim_win_get_width(0), vim.fn.strdisplaywidth(first_line))
 
 	finish_review(root, state_root)
 	postilla.setup({ diff = { group_files = true } })
@@ -967,10 +969,7 @@ test("draws plain-text symbols with the ascii icons preset", function()
 	local stale_label = markers.format_virt_text("R2", "Changed", 3, nil, true)
 	postilla.setup({ icons = "default" })
 
-	assert_equal(
-		"v Implementation  1/2|  x M main.go  # 1|*   R old.go -> new.go|> Generated  0/1",
-		table.concat(lines, "|")
-	)
+	assert_equal("v Implementation  1/2|x M main.go  # 1|* R new.go|> Generated  0/1", table.concat(lines, "|"))
 	assert_equal("# R1. Review this", label)
 	assert_equal("! R2. Changed", stale_label)
 	assert_equal("💬 R1. Review this", markers.format_virt_text("R1", "Review this"))
@@ -992,8 +991,8 @@ test("replaces single symbols and keeps columns aligned", function()
 	})
 	postilla.setup({ icons = "default" })
 
-	assert_equal("=>   M a.lua  C 2", lines[1])
-	assert_equal("   ✓ M b.lua  C 2", lines[2])
+	assert_equal("=> M a.lua  C 2", lines[1])
+	assert_equal("✓  M b.lua  C 2", lines[2])
 end)
 
 test("uses the winborder option for the floating comment editor", function()
@@ -1067,6 +1066,105 @@ test("lists the panel keys in a help window and follows remapped keys", function
 
 	finish_review(root, state_root)
 	postilla.setup({ diff = { panel_keys = { reviewed = "r", open = { "<CR>", "o" }, hide_reviewed = "H" } } })
+end)
+
+test("shortens directories from the left at path separators", function()
+	local panel = require("postilla.panel")
+	local path = "services/reporting/ex-ante-reports-service/internal/service"
+
+	assert_equal(path, panel.shorten_path(path, 80))
+	assert_equal("…/internal/service", panel.shorten_path(path, 20))
+	assert_equal("…/service", panel.shorten_path(path, 12))
+	assert_equal("…rvice", panel.shorten_path(path, 6))
+	assert_equal("…", panel.shorten_path(path, 1))
+	assert_equal("", panel.shorten_path(path, 0))
+end)
+
+test("fits file lines to the panel width with counts on the right", function()
+	local panel = require("postilla.panel")
+	local files = {
+		{
+			status = "M",
+			path = "services/reporting/ex-ante-reports-service/internal/mapper/mapper.go",
+			added = 44,
+			removed = 34,
+		},
+		{ status = "M", path = "go.mod", added = 1, removed = 1 },
+		{
+			status = "A",
+			path = "services/reporting/ex-ante-reports-service/internal/service/a_very_long_file_name_for_testing.go",
+			added = 153,
+		},
+	}
+	local lines, highlights = panel.render(files, { width = 40, current = "go.mod" })
+
+	assert_equal("  M mapper.go  …/mapper          +44 -34", lines[1])
+	assert_equal("● M go.mod                         +1 -1", lines[2])
+	assert_equal("  A a_very_long_file_name_for_tes…  +153", lines[3])
+	for _, line in ipairs(lines) do
+		assert_equal(40, vim.fn.strdisplaywidth(line))
+	end
+
+	local path_highlighted = false
+	for _, highlight in ipairs(highlights) do
+		if highlight[1] == 0 and highlight[4] == "PostillaPanelPath" then
+			path_highlighted = lines[1]:sub(highlight[2] + 1, highlight[3]) == "  …/mapper"
+		end
+	end
+	assert_true(path_highlighted, "the directory should be dimmed")
+end)
+
+test("opens a file or folds a group with a double click in the panel", function()
+	local postilla = require("postilla")
+	local state = require("postilla.state")
+	local view = require("postilla.view")
+	local root = changed_repository("postilla-panel-click")
+	local state_root = temporary_directory("postilla-panel-click-state")
+
+	postilla.setup({ state_dir = state_root })
+	vim.cmd.edit(vim.fs.joinpath(root, "a.lua"))
+	assert_true(postilla.diff())
+	vim.cmd("wincmd t")
+	local panel_win = vim.api.nvim_get_current_win()
+	local click = vim.fn.maparg("<2-LeftMouse>", "n", false, true).callback
+	assert_true(click ~= nil, "the double-click mapping is missing")
+
+	local original_getmousepos = vim.fn.getmousepos
+	local function click_at(winid, line, row_offset)
+		local row = vim.fn.screenpos(panel_win, line, 1).row + (row_offset or 0)
+		vim.fn.getmousepos = function()
+			return { winid = winid, line = line, screenrow = row }
+		end
+		local ok, err = pcall(click)
+		vim.fn.getmousepos = original_getmousepos
+		assert_true(ok, err)
+	end
+
+	local panel_lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+	local gone_line
+	for index, line in ipairs(panel_lines) do
+		if line:find("gone.lua", 1, true) then
+			gone_line = index
+		end
+	end
+	click_at(panel_win, gone_line)
+	assert_equal("gone.lua", state.review.current)
+	assert_true(vim.api.nvim_get_current_win() ~= panel_win, "a file click should move to the code")
+
+	vim.api.nvim_set_current_win(panel_win)
+	click_at(panel_win, #panel_lines, 2)
+	assert_equal("gone.lua", state.review.current)
+	assert_equal(panel_win, vim.api.nvim_get_current_win(), "a click below the list should do nothing")
+
+	click_at(panel_win, 1)
+	assert_true(state.review.collapsed.implementation, "a click on a heading should fold the group")
+	assert_equal(panel_win, vim.api.nvim_get_current_win())
+	assert_true(view.is_open())
+
+	local help = table.concat(view.help_lines({}), "\n")
+	assert_true(help:find(" double%-click ") ~= nil, "the help should name the mouse action")
+
+	finish_review(root, state_root)
 end)
 
 test("serializes the diff side and base of old-side comments only", function()
@@ -1263,7 +1361,7 @@ test("toggles the files panel and gives its space to the diff", function()
 	vim.cmd("wincmd t")
 	assert_equal("postilla-panel", vim.bo.filetype)
 	assert_true(
-		vim.api.nvim_get_current_line():find("●   M " .. state.review.current, 1, true) ~= nil,
+		vim.api.nvim_get_current_line():find("● M " .. state.review.current, 1, true) ~= nil,
 		"the panel cursor should be on the current file"
 	)
 	assert_true(not vim.wo.diff)
@@ -1297,6 +1395,21 @@ test("merges old and new lines into unified diff rows", function()
 	local added = unified.rows({}, { "one" }, hunks.compute({}, { "one" }))
 	assert_equal("added", added[1].kind)
 	assert_equal(1, added[1].new)
+end)
+
+test("summarises folded unchanged lines", function()
+	local unified = require("postilla.unified")
+	local original = vim.v
+	local function fold_text(first, last)
+		vim.v = setmetatable({ foldstart = first, foldend = last }, { __index = original })
+		local ok, text = pcall(unified.foldtext)
+		vim.v = original
+		assert_true(ok, text)
+		return text
+	end
+
+	assert_equal("  ⋯ 24 unchanged lines", fold_text(1, 24))
+	assert_equal("  ⋯ 1 unchanged line", fold_text(5, 5))
 end)
 
 test("folds unchanged regions of a unified diff but keeps context visible", function()
@@ -1338,6 +1451,9 @@ test("comments on removed, added, and unchanged lines in the unified layout", fu
 	assert_equal(2, #vim.api.nvim_tabpage_list_wins(0))
 	assert_equal("a.lua", unified.info(bufnr).path)
 	assert_true(not vim.wo.diff)
+	assert_true(not vim.wo.list, "the unified layout should not show whitespace markers")
+	assert_true(vim.wo.foldtext:find("postilla") ~= nil)
+	assert_true(vim.wo.fillchars:find("fold: ", 1, true) ~= nil)
 	assert_equal(
 		"local a = 1|local removed = 2|local c = 3|local added = 4|return a",
 		table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "|")
@@ -1385,6 +1501,234 @@ test("comments on removed, added, and unchanged lines in the unified layout", fu
 
 	finish_review(root, state_root)
 	postilla.setup({ diff = { layout = "split" } })
+end)
+
+test("finds the changed words of two similar lines", function()
+	local unified = require("postilla.unified")
+
+	local old_range, new_range = unified.changed_ranges(
+		'return nil, fmt.Errorf("parse cash amount: %v", amount)',
+		'return nil, fmt.Errorf("failed to parse cash amount: %v", amount)'
+	)
+	assert_equal(24, old_range[1])
+	assert_equal(24, old_range[2])
+	assert_equal(24, new_range[1])
+	assert_equal(34, new_range[2])
+
+	old_range, new_range =
+		unified.changed_ranges("total := ratio.Mul(years).Round(precision)", "total := ratio.Mul(years)")
+	assert_equal(
+		".Round(precision)",
+		("total := ratio.Mul(years).Round(precision)"):sub(old_range[1] + 1, old_range[2])
+	)
+	assert_equal(new_range[1], new_range[2])
+
+	assert_equal(nil, unified.changed_ranges("local a = 1", "return something_else()"))
+	old_range = unified.changed_ranges("naïve = 1", "naïve = 2")
+	assert_equal("1", ("naïve = 1"):sub(old_range[1] + 1, old_range[2]))
+end)
+
+test("highlights changed words and tints changed line numbers in the unified layout", function()
+	local hunks = require("postilla.hunks")
+	local unified = require("postilla.unified")
+	local old_lines = { "a", 'fmt.Errorf("parse currency")', "c" }
+	local new_lines = { "a", 'fmt.Errorf("failed to parse currency")', "c" }
+	local bufnr = vim.api.nvim_create_buf(false, true)
+	unified.render(bufnr, unified.rows(old_lines, new_lines, hunks.compute(old_lines, new_lines)))
+
+	local word_marks = {}
+	local number_highlight
+	for _, mark in
+		ipairs(vim.api.nvim_buf_get_extmarks(bufnr, vim.api.nvim_create_namespace("postilla-unified"), 0, -1, {
+			details = true,
+		}))
+	do
+		local details = mark[4]
+		if details.hl_group then
+			table.insert(word_marks, { mark[2], mark[3], details.end_col, details.hl_group })
+		elseif mark[2] == 2 then
+			number_highlight = details.virt_text[1][2]
+		end
+	end
+
+	assert_equal(1, #word_marks)
+	assert_equal(2, word_marks[1][1])
+	assert_equal("failed to ", new_lines[2]:sub(word_marks[1][2] + 1, word_marks[1][3]))
+	assert_equal("PostillaDiffAddedText", word_marks[1][4])
+	assert_equal("PostillaDiffAddedNr", number_highlight)
+
+	vim.api.nvim_buf_delete(bufnr, { force = true })
+end)
+
+test("draws the cursor line's number in the current-line colour", function()
+	local hunks = require("postilla.hunks")
+	local unified = require("postilla.unified")
+	local old_lines = { "a", "removed", "c" }
+	local new_lines = { "a", "added", "c" }
+	local bufnr = vim.api.nvim_create_buf(false, true)
+	unified.render(bufnr, unified.rows(old_lines, new_lines, hunks.compute(old_lines, new_lines)))
+	local namespace = vim.api.nvim_create_namespace("postilla-unified")
+
+	local function number_highlight(line)
+		local marks = vim.api.nvim_buf_get_extmarks(
+			bufnr,
+			namespace,
+			{ line - 1, 0 },
+			{ line - 1, -1 },
+			{ details = true }
+		)
+		for _, mark in ipairs(marks) do
+			if mark[4].virt_text then
+				return mark[4].virt_text[1][2], mark[4].line_hl_group
+			end
+		end
+	end
+
+	unified.highlight_cursor_number(bufnr, 2)
+	assert_equal("PostillaDiffCursorNr", number_highlight(2))
+	unified.highlight_cursor_number(bufnr, 3)
+	local restored, line_highlight = number_highlight(2)
+	assert_equal("PostillaDiffRemovedNr", restored)
+	assert_equal("PostillaDiffRemoved", line_highlight, "the line keeps its diff colour")
+	assert_equal("PostillaDiffCursorNr", number_highlight(3))
+
+	vim.api.nvim_buf_delete(bufnr, { force = true })
+end)
+
+test("jumps between changes and maps lines to the working file", function()
+	local hunks = require("postilla.hunks")
+	local unified = require("postilla.unified")
+	local old_lines = { "a", "removed", "c", "d", "e", "f", "g" }
+	local new_lines = { "a", "added", "c", "d", "e", "f", "new", "g" }
+	local bufnr = vim.api.nvim_create_buf(false, true)
+	unified.render(bufnr, unified.rows(old_lines, new_lines, hunks.compute(old_lines, new_lines)))
+	-- Rows: a, -removed, +added, c, d, e, f, +new, g
+
+	assert_equal(2, unified.next_change(bufnr, 1, 1))
+	assert_equal(8, unified.next_change(bufnr, 2, 1))
+	assert_equal(nil, unified.next_change(bufnr, 8, 1))
+	assert_equal(2, unified.next_change(bufnr, 8, -1))
+
+	assert_equal(2, unified.working_line(bufnr, 3))
+	local line, same = unified.working_line(bufnr, 2)
+	assert_equal(2, line, "a removed line maps to the next line of the working file")
+	assert_true(not same)
+
+	vim.api.nvim_buf_delete(bufnr, { force = true })
+end)
+
+test("opens the working file and asks its language server from the unified layout", function()
+	local postilla = require("postilla")
+	local view = require("postilla.view")
+	local root = changed_repository("postilla-unified-keys")
+	local state_root = temporary_directory("postilla-unified-keys-state")
+	local working_path = vim.fs.joinpath(root, "a.lua")
+
+	postilla.setup({ state_dir = state_root, diff = { layout = "unified" } })
+	vim.cmd.edit(working_path)
+	assert_true(postilla.diff())
+	local unified_buf = vim.api.nvim_get_current_buf()
+	local review_win = vim.api.nvim_get_current_win()
+	assert_true(vim.fn.maparg("K", "n", false, true).callback ~= nil, "K is not mapped in the unified buffer")
+
+	-- K on an added line asks the working file's language server.
+	vim.api.nvim_win_set_cursor(0, { 4, 6 })
+	local working_buf = vim.fn.bufnr(working_path)
+	local requested
+	local original_get_clients = vim.lsp.get_clients
+	local original_request = vim.lsp.buf_request_all
+	vim.lsp.get_clients = function(filter)
+		if filter and filter.bufnr == working_buf then
+			return { { id = 1, offset_encoding = "utf-16" } }
+		end
+		return {}
+	end
+	vim.lsp.buf_request_all = function(bufnr, method, params, handler)
+		requested = { bufnr = bufnr, method = method, params = params }
+		handler({ [1] = { result = { contents = { kind = "markdown", value = "```lua\nlocal added: integer\n```" } } } })
+	end
+	local ok, err = pcall(vim.fn.maparg("K", "n", false, true).callback)
+	vim.lsp.get_clients = original_get_clients
+	vim.lsp.buf_request_all = original_request
+	assert_true(ok, err)
+
+	assert_equal(working_buf, requested.bufnr)
+	assert_equal("textDocument/hover", requested.method)
+	assert_equal(2, requested.params.position.line, "line 3 of the working file")
+	assert_equal(6, requested.params.position.character)
+	local float_open = false
+	for _, winid in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+		float_open = float_open or vim.api.nvim_win_get_config(winid).relative ~= ""
+	end
+	assert_true(float_open, "the documentation float did not open")
+	vim.cmd("silent! fclose!")
+
+	-- gf opens the working file at the same line, outside the review tab.
+	vim.api.nvim_set_current_win(review_win)
+	vim.api.nvim_win_set_cursor(0, { 4, 6 })
+	vim.fn.maparg("gf", "n", false, true).callback()
+	assert_true(not view.in_review_tab(), "the working file should open outside the review tab")
+	assert_equal(working_path, vim.api.nvim_buf_get_name(0))
+	assert_equal(3, vim.api.nvim_win_get_cursor(0)[1])
+	assert_equal(6, vim.api.nvim_win_get_cursor(0)[2])
+	assert_true(vim.bo.modifiable, "the working file can be edited")
+	assert_true(vim.api.nvim_buf_is_valid(unified_buf))
+
+	finish_review(root, state_root)
+	postilla.setup({ diff = { layout = "split" } })
+end)
+
+test("goes back from the working file to the review at the same line", function()
+	local postilla = require("postilla")
+	local unified = require("postilla.unified")
+	local view = require("postilla.view")
+	local root = vim.uv.fs_realpath(temporary_directory("postilla-diff-return"))
+	local state_root = temporary_directory("postilla-diff-return-state")
+	local lines = {}
+	for index = 1, 30 do
+		lines[index] = "line " .. index
+	end
+
+	git(root, "init", "--quiet")
+	write_file(root, "long.txt", lines)
+	write_file(root, "other.txt", { "other" })
+	git(root, "add", ".")
+	git(root, "commit", "--quiet", "--message", "init")
+	lines[5] = "changed 5"
+	write_file(root, "long.txt", lines)
+	write_file(root, "other.txt", { "other", "changed" })
+
+	postilla.setup({ state_dir = state_root, diff = { layout = "unified", fold_unchanged = false } })
+	vim.cmd.edit(vim.fs.joinpath(root, "long.txt"))
+	assert_true(postilla.diff())
+	local unified_buf = vim.api.nvim_get_current_buf()
+
+	-- gf to the working file, move and edit there, then come back.
+	vim.api.nvim_win_set_cursor(0, { 6, 0 })
+	vim.fn.maparg("gf", "n", false, true).callback()
+	assert_true(not view.in_review_tab())
+	vim.api.nvim_win_set_cursor(0, { 20, 0 })
+	vim.api.nvim_buf_set_lines(0, 19, 20, false, { "edited 20" })
+	assert_true(postilla.diff())
+	assert_true(view.in_review_tab(), ":PostillaDiff should go back to the review")
+	assert_equal(unified_buf, vim.api.nvim_get_current_buf())
+	local position = unified.position(unified_buf, vim.api.nvim_win_get_cursor(0)[1])
+	assert_equal("new", position.side)
+	assert_equal(20, position.line, "the review should show the line the cursor was on")
+	assert_equal("edited 20", vim.api.nvim_get_current_line(), "edits made meanwhile should show in the diff")
+
+	-- From a buffer that is not in the review, go back as it was left.
+	local review_line = vim.api.nvim_win_get_cursor(0)[1]
+	view.focus_origin()
+	vim.cmd.enew()
+	assert_true(postilla.diff())
+	assert_true(view.in_review_tab())
+	assert_equal(unified_buf, vim.api.nvim_get_current_buf())
+	assert_equal(review_line, vim.api.nvim_win_get_cursor(0)[1])
+
+	vim.cmd("silent! %bwipeout!")
+	finish_review(root, state_root)
+	postilla.setup({ diff = { layout = "split", fold_unchanged = true } })
 end)
 
 test("treats a selection of removed and added lines as a comment on the new code", function()
@@ -1455,6 +1799,8 @@ test("switches between the split and unified layouts on the same line", function
 	assert_true(vim.wo.diff)
 	assert_equal("local added = 4", vim.api.nvim_get_current_line())
 	assert_equal(vim.o.number, vim.wo.number)
+	assert_equal(vim.o.list, vim.wo.list)
+	assert_equal(vim.o.foldtext, vim.wo.foldtext)
 	vim.cmd("wincmd h")
 	assert_true(blobs.info(vim.api.nvim_get_current_buf()) ~= nil)
 	assert_true(vim.wo.diff)
@@ -1485,6 +1831,231 @@ test("redraws the unified layout when the file changes on disk", function()
 	view.redraw()
 	assert_equal(6, vim.api.nvim_buf_line_count(bufnr))
 	assert_equal("local more = 5", vim.api.nvim_buf_get_lines(bufnr, 4, 5, false)[1])
+
+	finish_review(root, state_root)
+end)
+
+test("folds unchanged lines by default and shows whole files when asked", function()
+	local postilla = require("postilla")
+	local root = vim.uv.fs_realpath(temporary_directory("postilla-diff-expanded"))
+	local state_root = temporary_directory("postilla-diff-expanded-state")
+	local lines = {}
+	for index = 1, 40 do
+		lines[index] = "line " .. index
+	end
+
+	git(root, "init", "--quiet")
+	write_file(root, "long.txt", lines)
+	git(root, "add", ".")
+	git(root, "commit", "--quiet", "--message", "init")
+	lines[20] = "changed"
+	write_file(root, "long.txt", lines)
+
+	local function first_line_folded()
+		return vim.fn.foldclosed(1) ~= -1
+	end
+
+	postilla.setup({ state_dir = state_root, diff = { layout = "unified" } })
+	vim.cmd.edit(vim.fs.joinpath(root, "long.txt"))
+	assert_true(postilla.diff())
+	assert_true(first_line_folded(), "the unified layout should fold unchanged lines by default")
+	postilla.diff_close()
+	postilla.abort()
+
+	postilla.setup({ state_dir = state_root, diff = { layout = "unified", fold_unchanged = false } })
+	vim.cmd.edit(vim.fs.joinpath(root, "long.txt"))
+	assert_true(postilla.diff())
+	assert_true(not first_line_folded(), "the unified layout should show the whole file")
+	assert_equal(0, vim.fn.foldlevel(1))
+
+	postilla.layout("split")
+	assert_true(vim.wo.diff)
+	assert_true(not vim.wo.foldenable, "the split layout should not fold the whole file")
+	vim.cmd("wincmd h")
+	assert_true(not vim.wo.foldenable)
+	postilla.diff_close()
+	assert_equal(vim.go.foldenable, vim.wo.foldenable, "closing the review should restore folding")
+
+	finish_review(root, state_root)
+	postilla.setup({ diff = { layout = "split", fold_unchanged = true } })
+end)
+
+test("names review buffers uniquely across repositories", function()
+	local unified = require("postilla.unified")
+	local blobs = require("postilla.blobs")
+	local first = unified.buffer("/tmp/postilla-first-repo", "go.mod")
+	local second = unified.buffer("/tmp/postilla-second-repo", "go.mod")
+
+	assert_equal("postilla://unified/go.mod", vim.api.nvim_buf_get_name(second))
+	assert_true(not vim.api.nvim_buf_is_valid(first), "the cached buffer of the other repository should be gone")
+
+	local placeholder = blobs.placeholder()
+	assert_true(vim.startswith(vim.api.nvim_buf_get_name(placeholder), "postilla://empty/"))
+	vim.api.nvim_buf_delete(second, { force = true })
+	vim.api.nvim_buf_delete(placeholder, { force = true })
+end)
+
+test("reopens the diff review after a session restore", function()
+	local postilla = require("postilla")
+	local state = require("postilla.state")
+	local view = require("postilla.view")
+	local root = changed_repository("postilla-session-restore")
+	local state_root = temporary_directory("postilla-session-restore-state")
+	local session_file = vim.fn.tempname() .. ".vim"
+	local cwd = vim.fn.getcwd()
+
+	vim.cmd("runtime plugin/postilla.lua")
+	postilla.setup({ state_dir = state_root, diff = { layout = "unified" } })
+	vim.cmd.cd(root)
+	vim.cmd.edit(vim.fs.joinpath(root, "a.lua"))
+	assert_true(postilla.diff())
+	postilla.next_file()
+	assert_equal("gone.lua", state.review.current)
+	vim.cmd("mksession! " .. vim.fn.fnameescape(session_file))
+
+	-- Simulate a new Neovim: Postilla's buffers and in-memory state are gone,
+	-- its saved session file is not.
+	view.close()
+	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.startswith(vim.api.nvim_buf_get_name(bufnr), "postilla://") then
+			vim.api.nvim_buf_delete(bufnr, { force = true })
+		end
+	end
+	state.active = false
+	state.review = nil
+	state.comments = {}
+	state.root = nil
+
+	vim.cmd("source " .. vim.fn.fnameescape(session_file))
+	assert_true(
+		vim.wait(2000, function()
+			return view.is_open()
+		end),
+		"the review did not reopen"
+	)
+
+	assert_true(view.in_review_tab(), "the review tab was current, so it should be focused")
+	assert_equal("gone.lua", state.review.current)
+	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+		local name = vim.api.nvim_buf_get_name(bufnr)
+		if vim.startswith(name, "postilla://") then
+			assert_true(vim.b[bufnr].postilla_buffer == true, "an empty session buffer is left: " .. name)
+		end
+	end
+	local review_tabs = 0
+	for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+		for _, winid in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+			if vim.bo[vim.api.nvim_win_get_buf(winid)].filetype == "postilla-panel" then
+				review_tabs = review_tabs + 1
+			end
+		end
+	end
+	assert_equal(1, review_tabs)
+
+	vim.cmd.cd(cwd)
+	vim.fn.delete(session_file)
+	finish_review(root, state_root)
+	postilla.setup({ diff = { layout = "split" } })
+end)
+
+test("starts the review again when the checkout leaves its base", function()
+	local postilla = require("postilla")
+	local state = require("postilla.state")
+	local root = vim.uv.fs_realpath(temporary_directory("postilla-diff-moved"))
+	local state_root = temporary_directory("postilla-diff-moved-state")
+
+	git(root, "init", "--quiet")
+	git(root, "checkout", "--quiet", "-b", "trunk")
+	write_file(root, "shared.lua", { "shared" })
+	write_file(root, "other.lua", { "other" })
+	git(root, "add", ".")
+	git(root, "commit", "--quiet", "--message", "init")
+
+	git(root, "checkout", "--quiet", "-b", "first")
+	write_file(root, "first.lua", { "first branch" })
+	git(root, "add", ".")
+	git(root, "commit", "--quiet", "--message", "first branch work")
+	write_file(root, "shared.lua", { "shared", "uncommitted on first" })
+
+	postilla.setup({ state_dir = state_root })
+	vim.cmd.edit(vim.fs.joinpath(root, "shared.lua"))
+	assert_true(postilla.diff())
+	local first_base = state.review.base
+	postilla.layout("unified")
+	postilla.diff_close()
+
+	-- Committing on top keeps the review and its base.
+	git(root, "commit", "--quiet", "--all", "--message", "more work on first")
+	write_file(root, "other.lua", { "other", "uncommitted" })
+	assert_true(postilla.diff())
+	assert_equal(first_base, state.review.base)
+	assert_equal(2, #state.review.files)
+	postilla.diff_close()
+
+	-- Switching to a branch without that base starts again from HEAD.
+	vim.cmd("silent! %bwipeout!")
+	git(root, "checkout", "--quiet", "--", "other.lua")
+	git(root, "checkout", "--quiet", "-b", "second", "trunk")
+	write_file(root, "other.lua", { "other", "second branch" })
+	vim.cmd.edit(vim.fs.joinpath(root, "other.lua"))
+	assert_true(postilla.diff())
+
+	local head = vim.trim(vim.fn.system({ "git", "-C", root, "rev-parse", "HEAD" }))
+	assert_equal(head, state.review.base)
+	assert_equal("HEAD", state.review.base_ref)
+	assert_equal(1, #state.review.files)
+	assert_equal("other.lua", state.review.files[1].path)
+	assert_equal("unified", state.review.layout, "how the review is shown should carry over")
+
+	finish_review(root, state_root)
+end)
+
+test("forgets a review from another branch quietly when there is nothing to show", function()
+	local postilla = require("postilla")
+	local session = require("postilla.session")
+	local state = require("postilla.state")
+	local root = vim.uv.fs_realpath(temporary_directory("postilla-diff-stale"))
+	local state_root = temporary_directory("postilla-diff-stale-state")
+
+	git(root, "init", "--quiet")
+	git(root, "checkout", "--quiet", "-b", "main")
+	write_file(root, "shared.lua", { "shared" })
+	git(root, "add", ".")
+	git(root, "commit", "--quiet", "--message", "init")
+	git(root, "checkout", "--quiet", "-b", "first")
+	write_file(root, "first.lua", { "first" })
+	git(root, "add", ".")
+	git(root, "commit", "--quiet", "--message", "first")
+	write_file(root, "shared.lua", { "shared", "uncommitted" })
+
+	postilla.setup({ state_dir = state_root })
+	vim.cmd.edit(vim.fs.joinpath(root, "shared.lua"))
+	assert_true(postilla.diff())
+	postilla.diff_close()
+
+	vim.cmd("silent! %bwipeout!")
+	git(root, "checkout", "--quiet", "--", "shared.lua")
+	git(root, "checkout", "--quiet", "-b", "second", "main")
+	write_file(root, "second.lua", { "second" })
+	git(root, "add", ".")
+	git(root, "commit", "--quiet", "--message", "second")
+	vim.cmd.edit(vim.fs.joinpath(root, "second.lua"))
+
+	local messages = {}
+	local original_notify = vim.notify
+	vim.notify = function(message)
+		table.insert(messages, message)
+	end
+	local opened = postilla.diff()
+	local opened_again = postilla.diff()
+	vim.notify = original_notify
+
+	assert_true(not opened and not opened_again)
+	assert_equal(2, #messages)
+	assert_equal("Postilla: no uncommitted changes. To review this branch, run :PostillaDiff main", messages[1])
+	assert_equal(messages[1], messages[2])
+	assert_equal(nil, state.review)
+	assert_equal(0, vim.fn.filereadable(session.path(root)), "the stale review should not be saved any more")
 
 	finish_review(root, state_root)
 end)

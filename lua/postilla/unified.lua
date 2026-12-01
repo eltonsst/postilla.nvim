@@ -1,3 +1,5 @@
+local blobs = require("postilla.blobs")
+local icons = require("postilla.icons")
 local markers = require("postilla.markers")
 
 local M = {}
@@ -6,11 +8,26 @@ local namespace = vim.api.nvim_create_namespace("postilla-unified")
 local comment_namespace = vim.api.nvim_create_namespace("postilla-unified-comments")
 local buffers = {}
 local rows_by_buffer = {}
+-- Per buffer: the line-number extmark of each row and the row the cursor is on.
+local numbers_by_buffer = {}
 
 local LINE_HIGHLIGHT = {
 	added = "PostillaDiffAdded",
 	removed = "PostillaDiffRemoved",
 }
+-- Numbers of changed lines use the normal text colour on the line's tint, so
+-- they stay readable. The cursor's line uses the current-line number colour.
+local NUMBER_HIGHLIGHT = {
+	added = "PostillaDiffAddedNr",
+	removed = "PostillaDiffRemovedNr",
+	context = "LineNr",
+}
+local CURSOR_NUMBER_HIGHLIGHT = "PostillaDiffCursorNr"
+local TEXT_HIGHLIGHT = {
+	added = "PostillaDiffAddedText",
+	removed = "PostillaDiffRemovedText",
+}
+
 local SIGN = {
 	added = "+",
 	removed = "-",
@@ -96,6 +113,82 @@ function M.fold_ranges(rows, context)
 	return ranges
 end
 
+--- Find the part of two similar lines that differs. Returns the 0-based byte
+--- ranges { start, end } of the change in each line, or nil when the lines
+--- share too little to be worth comparing word by word.
+function M.changed_ranges(old_text, new_text)
+	local old_length = #old_text
+	local new_length = #new_text
+	local shorter = math.min(old_length, new_length)
+
+	local prefix = 0
+	while prefix < shorter and old_text:byte(prefix + 1) == new_text:byte(prefix + 1) do
+		prefix = prefix + 1
+	end
+	local suffix = 0
+	while suffix < shorter - prefix and old_text:byte(old_length - suffix) == new_text:byte(new_length - suffix) do
+		suffix = suffix + 1
+	end
+
+	-- Keep the ranges on whole characters when they meet a multibyte one.
+	while prefix > 0 and bit.band(old_text:byte(prefix + 1) or 0, 0xC0) == 0x80 do
+		prefix = prefix - 1
+	end
+	while suffix > 0 and bit.band(old_text:byte(old_length - suffix + 1) or 0, 0xC0) == 0x80 do
+		suffix = suffix - 1
+	end
+
+	if (prefix + suffix) * 2 < math.max(old_length, new_length) then
+		return nil
+	end
+	return { prefix, old_length - suffix }, { prefix, new_length - suffix }
+end
+
+-- Pair each block of removed rows with the added rows that follow it, line by
+-- line, and highlight the changed part of each pair.
+local function highlight_changed_words(bufnr, rows)
+	local index = 1
+	while index <= #rows do
+		if rows[index].kind ~= "removed" then
+			index = index + 1
+		else
+			local removed_start = index
+			while index <= #rows and rows[index].kind == "removed" do
+				index = index + 1
+			end
+			local added_start = index
+			while index <= #rows and rows[index].kind == "added" do
+				index = index + 1
+			end
+
+			local pairs_count = math.min(added_start - removed_start, index - added_start)
+			for offset = 0, pairs_count - 1 do
+				local old_line = removed_start + offset
+				local new_line = added_start + offset
+				local old_range, new_range = M.changed_ranges(rows[old_line].text, rows[new_line].text)
+				if old_range then
+					for _, change in ipairs({ { old_line, old_range, "removed" }, { new_line, new_range, "added" } }) do
+						local line, range, kind = change[1], change[2], change[3]
+						if range[2] > range[1] then
+							vim.api.nvim_buf_set_extmark(bufnr, namespace, line - 1, range[1], {
+								end_col = range[2],
+								hl_group = TEXT_HIGHLIGHT[kind],
+								priority = 4200,
+							})
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+--- Text shown for a folded run of unchanged lines.
+function M.foldtext()
+	local count = vim.v.foldend - vim.v.foldstart + 1
+	return string.format("  %s %d unchanged %s", icons.get().fold, count, count == 1 and "line" or "lines")
+end
+
 --- Describe a unified diff buffer, or return nil for any other buffer.
 function M.info(bufnr)
 	if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
@@ -117,7 +210,7 @@ function M.buffer(root, path)
 	end
 
 	local bufnr = vim.api.nvim_create_buf(false, true)
-	pcall(vim.api.nvim_buf_set_name, bufnr, string.format("postilla://unified/%s", path))
+	blobs.claim_name(bufnr, string.format("postilla://unified/%s", path))
 	vim.bo[bufnr].buftype = "nofile"
 	vim.bo[bufnr].bufhidden = "hide"
 	vim.bo[bufnr].swapfile = false
@@ -133,6 +226,13 @@ function M.buffer(root, path)
 		buffer = bufnr,
 		callback = function()
 			rows_by_buffer[bufnr] = nil
+			numbers_by_buffer[bufnr] = nil
+		end,
+	})
+	vim.api.nvim_create_autocmd("CursorMoved", {
+		buffer = bufnr,
+		callback = function()
+			M.highlight_cursor_number(bufnr, vim.api.nvim_win_get_cursor(0)[1])
 		end,
 	})
 
@@ -159,10 +259,12 @@ function M.render(bufnr, rows)
 	vim.bo[bufnr].modifiable = false
 	vim.api.nvim_buf_clear_namespace(bufnr, namespace, 0, -1)
 
+	local numbers = { marks = {}, texts = {}, cursor = nil }
 	for index, row in ipairs(rows) do
-		vim.api.nvim_buf_set_extmark(bufnr, namespace, index - 1, 0, {
+		numbers.texts[index] = string.format(number_format, row.old or "", row.new or "")
+		numbers.marks[index] = vim.api.nvim_buf_set_extmark(bufnr, namespace, index - 1, 0, {
 			virt_text = {
-				{ string.format(number_format, row.old or "", row.new or ""), "LineNr" },
+				{ numbers.texts[index], NUMBER_HIGHLIGHT[row.kind] },
 				{ SIGN[row.kind] .. " ", LINE_HIGHLIGHT[row.kind] or "LineNr" },
 			},
 			virt_text_pos = "inline",
@@ -171,7 +273,41 @@ function M.render(bufnr, rows)
 		})
 	end
 
+	highlight_changed_words(bufnr, rows)
 	rows_by_buffer[bufnr] = rows
+	numbers_by_buffer[bufnr] = numbers
+end
+
+local function set_number(bufnr, numbers, index, highlight)
+	local row = M.rows_of(bufnr)[index]
+	if not row or not numbers.marks[index] then
+		return
+	end
+	vim.api.nvim_buf_set_extmark(bufnr, namespace, index - 1, 0, {
+		id = numbers.marks[index],
+		virt_text = {
+			{ numbers.texts[index], highlight or NUMBER_HIGHLIGHT[row.kind] },
+			{ SIGN[row.kind] .. " ", LINE_HIGHLIGHT[row.kind] or "LineNr" },
+		},
+		virt_text_pos = "inline",
+		right_gravity = false,
+		line_hl_group = LINE_HIGHLIGHT[row.kind],
+	})
+end
+
+--- Draw the number of the cursor's line in the current-line colour, like the
+--- number column of a normal buffer. On a changed line the diff colour hides
+--- the cursor line highlight, so this is what shows where the cursor is.
+function M.highlight_cursor_number(bufnr, line)
+	local numbers = numbers_by_buffer[bufnr]
+	if not numbers or numbers.cursor == line then
+		return
+	end
+	if numbers.cursor then
+		set_number(bufnr, numbers, numbers.cursor, nil)
+	end
+	set_number(bufnr, numbers, line, CURSOR_NUMBER_HIGHLIGHT)
+	numbers.cursor = line
 end
 
 --- Find the buffer line that shows the given line of the "old" or "new"
@@ -204,6 +340,42 @@ function M.position(bufnr, line)
 		return { side = "old", line = row.old }
 	end
 	return { side = "new", line = row.new }
+end
+
+--- Return the first line of the next (direction 1) or previous (direction -1)
+--- block of changed lines, or nil when there is none.
+function M.next_change(bufnr, line, direction)
+	local rows = M.rows_of(bufnr)
+	local index = line + direction
+	while index >= 1 and index <= #rows do
+		local starts_block = rows[index].kind ~= "context" and (index == 1 or rows[index - 1].kind == "context")
+		if starts_block then
+			return index
+		end
+		index = index + direction
+	end
+	return nil
+end
+
+--- Return the line of the working file that a buffer line shows. A removed
+--- line has none, so it maps to the nearest following line of the working
+--- file, or the nearest one before it at the end of the file.
+function M.working_line(bufnr, line)
+	local rows = M.rows_of(bufnr)
+	if rows[line] and rows[line].new then
+		return rows[line].new, true
+	end
+	for index = line + 1, #rows do
+		if rows[index].new then
+			return rows[index].new, false
+		end
+	end
+	for index = line - 1, 1, -1 do
+		if rows[index].new then
+			return rows[index].new, false
+		end
+	end
+	return nil
 end
 
 --- Decide what a selection of buffer lines refers to. A selection with added

@@ -116,16 +116,25 @@ Postilla compares against the commit where your branch forked from that
 revision. Commits that landed on `main` afterwards are not shown. Uncommitted
 changes in the working tree are included.
 
+The starting commit stays fixed while you review, even if you commit on top.
+If you switch to a branch that doesn't contain it, or rebase, Postilla starts
+the review again from the same revision name, such as `HEAD` or `main`.
+
 In the files panel:
 
 | Key | Action |
 | --- | --- |
 | `<CR>` or `o` | Open the file's diff, or fold the group on a group heading |
+| double-click | Same as `<CR>` |
 | `r` | Mark the file as reviewed, or clear the mark |
 | `H` | Hide or show reviewed files |
 | `R` | Reload the changed files |
 | `q` | Close the diff review |
 | `g?` | Show the keys and the main commands |
+
+Each file shows its name first, then its directory, dimmed and shortened from
+the left so the deepest folders stay visible, and its comment and line counts
+on the right.
 
 ### File groups
 
@@ -157,16 +166,32 @@ The diff has two layouts. Switch with `:PostillaLayout`, or pick one with
 - **Split** shows the old version and the working file side by side. The
   working file is the real file, so you can edit it and use your LSP.
 - **Unified** shows one column with removed lines above added lines, and the
-  old and new line numbers in front. It is read-only.
+  old and new line numbers in front. Changed words inside a line are
+  highlighted, as on a pull-request page. It is a read-only picture of the
+  diff, so these keys reach the real file:
 
-Both layouts show the whole file with unchanged regions folded. Comments work
-the same way in both, and switching keeps you on the same line.
+  | Key | Action |
+  | --- | --- |
+  | `K` | Documentation from the file's language server |
+  | `gf` | Open the working file at this line, to edit it |
+  | `]c` / `[c` | Next / previous change |
+
+Both layouts show the whole file with unchanged regions folded. Set
+`diff.fold_unchanged = false` to see every file fully expanded instead.
+Comments work the same way in both layouts, and switching keeps you on the same
+line.
+
+`gf` opens the file in the tab you came from and leaves the review open. Run
+`:PostillaDiff` from there to go back: the review shows the line you are on,
+with your edits. `gt` switches tabs too.
 
 Run `:PostillaPanel` to hide the files panel and give its space to the code.
 Run it again to bring the panel back. `:PostillaNextFile` and
 `:PostillaPrevFile` still work while it is hidden.
 
-A file stays reviewed until it changes again. Use `]c` and `[c` to move between
+A file stays reviewed until it changes again. If Neovim restores a session
+with the review open, for example after `:restart`, the review reopens where
+you left it. Use `]c` and `[c` to move between
 changes inside a file. Closing the tab keeps your comments and reviewed marks;
 run `:PostillaDiff` again to continue.
 
@@ -251,6 +276,7 @@ require("postilla").setup({
     layout = "split",
     panel_width = 40,
     group_files = true,
+    fold_unchanged = true,
     panel_keys = {},
   },
 })
@@ -274,8 +300,11 @@ require("postilla").setup({
 - `comment_window.width`: width of the float.
 - `diff.base`: revision that `:PostillaDiff` compares against by default.
 - `diff.layout`: layout a diff review starts with, `"split"` or `"unified"`.
-- `diff.panel_width`: width of the files panel.
+- `diff.panel_width`: width of the files panel in columns, or a share of the
+  editor width when below 1 (for example `0.25`).
 - `diff.group_files`: group the files panel by kind of file.
+- `diff.fold_unchanged`: fold unchanged lines around the changes; `false` shows
+  whole files expanded.
 - `diff.panel_keys`: keys of the files panel. See [Panel keys](#panel-keys).
 
 ### Icons
@@ -296,8 +325,14 @@ require("postilla").setup({
 ```
 
 The symbols are `comment`, `stale`, `current`, `reviewed`, `expanded`,
-`collapsed`, `arrow`, `separator`, and `connector`. Add `preset = "ascii"` to
-the table to start from the plain-text set.
+`collapsed`, `arrow`, `separator`, `connector`, and `fold`. Add
+`preset = "ascii"` to the table to start from the plain-text set.
+
+The files panel also shows a file-type icon when
+[mini.icons](https://github.com/nvim-mini/mini.nvim) or
+[nvim-web-devicons](https://github.com/nvim-tree/nvim-web-devicons) is
+installed. Set `filetype = false` in the `icons` table to hide it; the
+`"ascii"` preset hides it too.
 
 ### Panel keys
 
@@ -316,8 +351,12 @@ require("postilla").setup({
 })
 ```
 
-The actions are `open`, `reviewed`, `hide_reviewed`, `refresh`, `close`, and
-`help`. The `g?` help window always shows the keys in use.
+The actions are `open`, `click`, `reviewed`, `hide_reviewed`, `refresh`,
+`close`, and `help`. The `g?` help window always shows the keys in use.
+
+`click` opens files with a double-click (`<2-LeftMouse>`), so a single click
+still only moves the cursor. For single-click opening, as in a pull-request
+page, set `click = "<LeftRelease>"`.
 
 ### Borders
 

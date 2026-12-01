@@ -11,6 +11,8 @@ local PRESETS = {
 		arrow = "→",
 		separator = "·",
 		connector = "└─",
+		fold = "⋯",
+		filetype = true,
 	},
 	ascii = {
 		comment = "#",
@@ -22,6 +24,8 @@ local PRESETS = {
 		arrow = "->",
 		separator = "-",
 		connector = "`-",
+		fold = "...",
+		filetype = false,
 	},
 }
 

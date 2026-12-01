@@ -52,6 +52,20 @@ function M.merge_base(root, left, right)
 	return vim.trim(output)
 end
 
+--- Return the remote's default branch, such as "origin/main", or nil.
+function M.default_branch(root)
+	local output = run(root, { "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD" })
+	if output and vim.trim(output) ~= "" then
+		return vim.trim(output)
+	end
+	return nil
+end
+
+--- Tell whether a commit is part of the history of a revision.
+function M.is_ancestor(root, commit, revision)
+	return run(root, { "merge-base", "--is-ancestor", commit, revision }) ~= nil
+end
+
 --- Look up git attributes for a list of paths. Returns a map of path to
 --- { attribute = value }, where value is "set", "unset", "unspecified", or
 --- the text given in .gitattributes.

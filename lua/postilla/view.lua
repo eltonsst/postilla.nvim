@@ -65,27 +65,42 @@ local function define_diff_highlights()
 				bg = normal.fg and blend(background, normal.fg, 0.25) or background,
 				default = true,
 			})
+			-- Line numbers of changed lines: the normal text colour on the line's
+			-- tint. The dim line-number colour is unreadable on a tinted background.
+			vim.api.nvim_set_hl(0, name .. "Nr", { fg = normal.fg, bg = background, default = true })
 		else
 			vim.api.nvim_set_hl(0, name, { link = source, default = true })
 			vim.api.nvim_set_hl(0, name .. "Text", { link = "DiffText", default = true })
+			vim.api.nvim_set_hl(0, name .. "Nr", { link = source, default = true })
 		end
 	end
 
+	vim.api.nvim_set_hl(0, "PostillaDiffCursorNr", { link = "CursorLineNr", default = true })
 	vim.api.nvim_set_hl(0, "PostillaDiffFiller", { link = "NonText", default = true })
 end
 
 -- Window options of the unified layout. The split layout puts the user's own
 -- values back.
-local UNIFIED_OPTIONS = {
-	number = false,
-	relativenumber = false,
-	signcolumn = "no",
-	foldcolumn = "0",
-	foldmethod = "manual",
-	foldenable = true,
-	scrollbind = false,
-	cursorbind = false,
-}
+-- Window options of the unified layout: a plain diff like a pull-request
+-- page, without the user's whitespace markers, and with folds that only say
+-- how many unchanged lines they hide. The split layout puts the user's own
+-- values back.
+local function unified_options()
+	local fillchars = vim.o.fillchars:gsub("fold:[^,]*,?", ""):gsub(",$", "")
+	return {
+		number = false,
+		relativenumber = false,
+		signcolumn = "no",
+		foldcolumn = "0",
+		foldmethod = "manual",
+		foldenable = true,
+		foldtext = "v:lua.require'postilla.unified'.foldtext()",
+		fillchars = (fillchars ~= "" and fillchars .. "," or "") .. "fold: ",
+		list = false,
+		scrollbind = false,
+		cursorbind = false,
+	}
+end
 
 local function reset_to_global(winid, names)
 	for name in pairs(names) do
@@ -136,6 +151,7 @@ local function diff_off(winid)
 	end
 	set_local(winid, "winbar", "")
 	set_local(winid, "winhighlight", "")
+	reset_to_global(winid, { foldenable = true })
 end
 
 local function create_panel_buffer()
@@ -145,6 +161,7 @@ local function create_panel_buffer()
 	vim.bo[bufnr].swapfile = false
 	vim.bo[bufnr].filetype = "postilla-panel"
 	vim.bo[bufnr].modifiable = false
+	blobs.claim_name(bufnr, "postilla://files")
 	return bufnr
 end
 
@@ -153,11 +170,18 @@ end
 -- false, through the panel_keys option.
 local PANEL_ACTIONS = {
 	{ name = "open", keys = { "<CR>", "o" }, description = "Open the file's diff, or fold the group" },
+	{ name = "click", keys = { "<2-LeftMouse>" }, description = "Same as open, with the mouse" },
 	{ name = "reviewed", keys = { "r" }, description = "Mark the file as reviewed, or clear the mark" },
 	{ name = "hide_reviewed", keys = { "H" }, description = "Hide or show reviewed files" },
 	{ name = "refresh", keys = { "R" }, description = "Reload the changed files" },
 	{ name = "close", keys = { "q" }, description = "Close the diff review" },
 	{ name = "help", keys = { "g?" }, description = "Show this help" },
+}
+
+local UNIFIED_HELP = {
+	{ "K", "Documentation from the file's language server" },
+	{ "gf", "Open the working file at this line, to edit it" },
+	{ "]c, [c", "Next or previous change" },
 }
 
 local COMMAND_HELP = {
@@ -184,11 +208,20 @@ function M.panel_keys(action, configured)
 end
 
 --- Build the text of the help window.
+local MOUSE_LABELS = {
+	["<LeftMouse>"] = "click",
+	["<LeftRelease>"] = "click",
+	["<2-LeftMouse>"] = "double-click",
+}
+
 function M.help_lines(configured)
 	local rows = {}
 	local width = 0
 	for _, action in ipairs(PANEL_ACTIONS) do
-		local keys = table.concat(M.panel_keys(action, configured), ", ")
+		local labels = vim.tbl_map(function(key)
+			return MOUSE_LABELS[key] or key
+		end, M.panel_keys(action, configured))
+		local keys = table.concat(labels, ", ")
 		if keys ~= "" then
 			table.insert(rows, { keys, action.description })
 			width = math.max(width, #keys)
@@ -201,6 +234,10 @@ function M.help_lines(configured)
 	local row_format = string.format(" %%-%ds  %%s", width)
 	local lines = { " Files panel", "" }
 	for _, row in ipairs(rows) do
+		table.insert(lines, string.format(row_format, row[1], row[2]))
+	end
+	vim.list_extend(lines, { "", " Unified diff", "" })
+	for _, row in ipairs(UNIFIED_HELP) do
 		table.insert(lines, string.format(row_format, row[1], row[2]))
 	end
 	vim.list_extend(lines, { "", " Commands", "" })
@@ -220,16 +257,34 @@ local function map_panel_keys(bufnr, handlers, configured)
 		end
 	end
 
+	-- On a group heading, open collapses or expands the group.
+	local function open()
+		local group = M.group_under_cursor()
+		if group then
+			handlers.toggle_group(group)
+		else
+			on_file(handlers.open_file)()
+		end
+	end
+
+	-- Act only on a click on a panel line: not on the empty space or the help
+	-- hint below the list, and not in another window.
+	local function click()
+		local position = vim.fn.getmousepos()
+		if not view or position.winid ~= view.panel_win or position.line < 1 then
+			return
+		end
+		local line_row = vim.fn.screenpos(position.winid, position.line, 1).row
+		if line_row ~= position.screenrow then
+			return
+		end
+		vim.api.nvim_win_set_cursor(position.winid, { position.line, 0 })
+		open()
+	end
+
 	local callbacks = {
-		-- On a group heading, open collapses or expands the group.
-		open = function()
-			local group = M.group_under_cursor()
-			if group then
-				handlers.toggle_group(group)
-			else
-				on_file(handlers.open_file)()
-			end
-		end,
+		open = open,
+		click = click,
 		reviewed = on_file(handlers.toggle_reviewed),
 		hide_reviewed = handlers.toggle_hide_reviewed,
 		refresh = handlers.refresh,
@@ -293,7 +348,12 @@ local function open_panel()
 	}) do
 		set_local(panel_win, name, value)
 	end
-	vim.api.nvim_win_set_width(panel_win, view.panel_width)
+	-- A width below 1 is a share of the editor width.
+	local width = view.panel_width
+	if width < 1 then
+		width = math.floor(vim.o.columns * width)
+	end
+	vim.api.nvim_win_set_width(panel_win, math.max(math.floor(width), 20))
 
 	view.panel_win = panel_win
 	view.panel_buf = panel_buf
@@ -408,7 +468,9 @@ function M.refresh_panel(options)
 	end
 
 	local review = view.review
+	local info = vim.fn.getwininfo(view.panel_win)[1]
 	local lines, highlights, line_files, line_groups = panel.render(review_model.listed_files(review), {
+		width = vim.api.nvim_win_get_width(view.panel_win) - (info and info.textoff or 0),
 		current = review.current,
 		grouped = review.group_files,
 		collapsed = review.collapsed,
@@ -443,8 +505,7 @@ function M.refresh_panel(options)
 		"winbar",
 		winbar_text(
 			string.format(
-				"Postilla %s %s %s %s %d/%d reviewed",
-				icons.get().separator,
+				"%s %s %s %d/%d reviewed",
 				review.base_ref,
 				short_sha(review.base),
 				icons.get().separator,
@@ -501,6 +562,13 @@ function M.close()
 	closing.handlers.buffers_changed(buffers)
 end
 
+--- Switch to the review tab, leaving it as it is.
+function M.focus()
+	if M.is_open() then
+		vim.api.nvim_set_current_tabpage(view.tab)
+	end
+end
+
 --- Leave the review tab without closing it.
 function M.focus_origin()
 	if not M.is_open() then
@@ -517,8 +585,9 @@ end
 --- Open the review tab: files panel on the left, then the old version and the
 --- working file side by side. Focuses the existing tab when it is open.
 --- options.panel_width sets the panel width, options.panel_hidden starts
---- with the panel hidden, options.panel_keys replaces the panel's keys, and
---- options.layout is "split" or "unified".
+--- with the panel hidden, options.panel_keys replaces the panel's keys,
+--- options.layout is "split" or "unified", and options.fold_unchanged = false
+--- shows whole files instead of folding unchanged lines.
 ---
 --- handlers: open_file(file), toggle_reviewed(file), refresh(),
 --- toggle_hide_reviewed(), toggle_group(group), close(), comment_count(file),
@@ -552,6 +621,7 @@ function M.open(review, handlers, options)
 		panel_win = nil,
 		panel_buf = nil,
 		layout = options.layout == "unified" and "unified" or "split",
+		fold_unchanged = options.fold_unchanged ~= false,
 		old_win = nil,
 		new_win = new_win,
 		stale = false,
@@ -564,6 +634,16 @@ function M.open(review, handlers, options)
 	if not options.panel_hidden then
 		open_panel()
 	end
+
+	-- The right-aligned counts depend on the panel width.
+	vim.api.nvim_create_autocmd("WinResized", {
+		group = augroup,
+		callback = function()
+			if view and view.panel_win and vim.tbl_contains(vim.v.event.windows or {}, view.panel_win) then
+				M.refresh_panel()
+			end
+		end,
+	})
 
 	-- A colorscheme change clears the highlight groups.
 	vim.api.nvim_create_autocmd("ColorScheme", {
@@ -643,7 +723,7 @@ local function apply_layout()
 	end
 
 	if not has_old_window() then
-		reset_to_global(view.new_win, UNIFIED_OPTIONS)
+		reset_to_global(view.new_win, unified_options())
 		set_local(view.new_win, "winbar", "")
 		vim.api.nvim_set_current_win(view.new_win)
 		vim.cmd("leftabove vsplit")
@@ -652,8 +732,167 @@ local function apply_layout()
 	end
 end
 
+-- The unified buffer is a read-only picture of the diff, not the file, so
+-- editing and language servers don't work in it. These keys reach the real
+-- working file instead.
+
+-- The working file of the unified buffer and the cursor's place in it.
+local function working_position(bufnr)
+	local info = unified.info(bufnr)
+	local file = info and view and review_model.find(view.review, info.path)
+	local path = file and review_model.new_path(file)
+	if not path then
+		return nil, "Postilla: this file was deleted, so there is no working copy to open"
+	end
+
+	local cursor = vim.api.nvim_win_get_cursor(0)
+	local line, same_line = unified.working_line(bufnr, cursor[1])
+	if not line then
+		return nil, "Postilla: this file has no lines in the working tree"
+	end
+	return { path = path, line = line, col = same_line and cursor[2] or 0, row = unified.rows_of(bufnr)[cursor[1]] }
+end
+
+local function open_working_file(bufnr)
+	local position, reason = working_position(bufnr)
+	if not position then
+		vim.notify(reason, vim.log.levels.INFO)
+		return
+	end
+
+	local working_buf = session.buffer_for_file(view.review.root, position.path)
+	M.focus_origin()
+	vim.api.nvim_set_current_buf(working_buf)
+	local text = vim.api.nvim_buf_get_lines(working_buf, position.line - 1, position.line, false)[1] or ""
+	vim.api.nvim_win_set_cursor(0, { position.line, math.min(position.col, #text) })
+	vim.cmd("normal! zvzz")
+end
+
+local function lsp_character(text, byte_col, encoding)
+	byte_col = math.min(byte_col, #text)
+	if encoding == "utf-8" then
+		return byte_col
+	end
+	if vim.fn.has("nvim-0.11") == 1 then
+		return vim.str_utfindex(text, encoding, byte_col, false)
+	end
+	local utf32, utf16 = vim.str_utfindex(text, byte_col)
+	return encoding == "utf-32" and utf32 or utf16
+end
+
+local function hover_lines(contents)
+	if type(contents) == "string" then
+		return vim.split(contents, "\n", { plain = true })
+	end
+	if contents.value then
+		local value = vim.split(contents.value, "\n", { plain = true })
+		if contents.language then
+			table.insert(value, 1, "```" .. contents.language)
+			table.insert(value, "```")
+		end
+		return value
+	end
+	local lines = {}
+	for _, item in ipairs(contents) do
+		vim.list_extend(lines, hover_lines(item))
+	end
+	return lines
+end
+
+-- Ask the working file's language server for the documentation under the
+-- cursor. Unchanged and added lines are the same in both buffers.
+local function hover(bufnr)
+	local position, reason = working_position(bufnr)
+	if not position then
+		vim.notify(reason, vim.log.levels.INFO)
+		return
+	end
+	if position.row and position.row.kind == "removed" then
+		vim.notify("Postilla: removed lines are not in the code any more, so there is no documentation for them")
+		return
+	end
+
+	local working_buf = session.buffer_for_file(view.review.root, position.path)
+	local clients = vim.lsp.get_clients({ bufnr = working_buf, method = "textDocument/hover" })
+	if #clients == 0 then
+		vim.notify(
+			string.format("Postilla: no language server is attached to %s yet", vim.fs.basename(position.path)),
+			vim.log.levels.INFO
+		)
+		return
+	end
+
+	local text = vim.api.nvim_buf_get_lines(working_buf, position.line - 1, position.line, false)[1] or ""
+	local params = {
+		textDocument = { uri = vim.uri_from_bufnr(working_buf) },
+		position = {
+			line = position.line - 1,
+			character = lsp_character(text, position.col, clients[1].offset_encoding or "utf-16"),
+		},
+	}
+	vim.lsp.buf_request_all(working_buf, "textDocument/hover", params, function(results)
+		local lines = {}
+		for _, response in pairs(results or {}) do
+			local contents = response.result and response.result.contents
+			if contents then
+				vim.list_extend(lines, hover_lines(contents))
+			end
+		end
+		while lines[1] and vim.trim(lines[1]) == "" do
+			table.remove(lines, 1)
+		end
+		while lines[#lines] and vim.trim(lines[#lines]) == "" do
+			table.remove(lines)
+		end
+		if #lines == 0 then
+			vim.notify("Postilla: no documentation under the cursor", vim.log.levels.INFO)
+			return
+		end
+
+		local border = ui.float_border()
+		vim.lsp.util.open_floating_preview(lines, "markdown", {
+			border = border,
+			title = " Info ",
+			title_pos = "center",
+			max_width = math.floor(vim.o.columns * 0.6),
+			max_height = math.floor(vim.o.lines * 0.3),
+			focus_id = "postilla-hover",
+		})
+	end)
+end
+
+local function jump_to_change(bufnr, direction)
+	local line = unified.next_change(bufnr, vim.api.nvim_win_get_cursor(0)[1], direction)
+	if line then
+		vim.cmd("normal! m'")
+		vim.api.nvim_win_set_cursor(0, { line, 0 })
+		vim.cmd("normal! zv")
+	end
+end
+
+local function map_unified_keys(bufnr)
+	local function map(lhs, rhs, desc)
+		vim.keymap.set("n", lhs, function()
+			rhs(bufnr)
+		end, { buffer = bufnr, desc = desc })
+	end
+
+	map("K", hover, "Documentation from the working file's language server")
+	map("gf", open_working_file, "Open the working file at this line")
+	map("]c", function(target)
+		jump_to_change(target, 1)
+	end, "Next change")
+	map("[c", function(target)
+		jump_to_change(target, -1)
+	end, "Previous change")
+end
+
 local function show_unified(file, options)
 	local review = view.review
+	local path_label = file.path
+	if file.old_path and file.old_path ~= file.path then
+		path_label = string.format("%s %s %s", file.old_path, icons.get().arrow, file.path)
+	end
 	local bufnr
 
 	if file.binary then
@@ -663,18 +902,22 @@ local function show_unified(file, options)
 		local new_lines = review_model.new_lines(review, file)
 		bufnr = unified.buffer(review.root, file.path)
 		unified.render(bufnr, unified.rows(old_lines, new_lines, hunks.compute(old_lines, new_lines)))
+		map_unified_keys(bufnr)
 	end
 
 	vim.api.nvim_win_set_buf(view.new_win, bufnr)
-	for name, value in pairs(UNIFIED_OPTIONS) do
+	for name, value in pairs(unified_options()) do
 		set_local(view.new_win, name, value)
 	end
 
-	-- Fold the unchanged regions, as the split layout does.
+	-- Fold the unchanged regions, as the split layout does, unless the whole
+	-- file should stay expanded.
 	vim.api.nvim_win_call(view.new_win, function()
 		pcall(vim.cmd, "normal! zE")
-		for _, range in ipairs(unified.fold_ranges(unified.rows_of(bufnr), diff_context())) do
-			vim.cmd(string.format("%d,%dfold", range[1], range[2]))
+		if view.fold_unchanged then
+			for _, range in ipairs(unified.fold_ranges(unified.rows_of(bufnr), diff_context())) do
+				vim.cmd(string.format("%d,%dfold", range[1], range[2]))
+			end
 		end
 	end)
 
@@ -685,13 +928,14 @@ local function show_unified(file, options)
 			short_sha(review.base),
 			icons.get().arrow,
 			icons.get().separator,
-			file.path
+			path_label
 		)
 	set_local(view.new_win, "winbar", winbar_text(title))
 	unified.draw_comments(bufnr, view.handlers.file_comments(file))
 
 	local line = options.line and unified.find_line(bufnr, options.focus or "new", options.line)
 	place_cursor(view.new_win, line or unified.first_change(bufnr) or 1)
+	unified.highlight_cursor_number(bufnr, vim.api.nvim_win_get_cursor(view.new_win)[1])
 	view.stale = false
 end
 
@@ -738,6 +982,10 @@ function M.show_file(file, options)
 		vim.api.nvim_win_call(winid, function()
 			vim.cmd.diffthis()
 		end)
+		-- Diff mode folds unchanged lines; keep them open when asked to.
+		if not view.fold_unchanged then
+			set_local(winid, "foldenable", false)
+		end
 	end
 
 	local old_title = file.binary and "binary file"

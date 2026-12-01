@@ -95,3 +95,27 @@ end, {})
 vim.api.nvim_create_user_command("PostillaReviewed", function()
 	require("postilla").toggle_reviewed()
 end, {})
+
+-- A session (:mksession, :restart) restores Postilla's diff windows as empty
+-- buffers. Replace them with the review itself once the session is loaded.
+-- Sessions fire SessionLoadPost once per buffer, so run only once.
+local restore_pending = false
+vim.api.nvim_create_autocmd("SessionLoadPost", {
+	group = vim.api.nvim_create_augroup("postilla-session-restore", { clear = true }),
+	desc = "Reopen the Postilla diff review after a session restore",
+	callback = function()
+		if restore_pending then
+			return
+		end
+		restore_pending = true
+		vim.schedule(function()
+			restore_pending = false
+			for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+				if vim.startswith(vim.api.nvim_buf_get_name(bufnr), "postilla://") then
+					require("postilla").restore_after_session()
+					return
+				end
+			end
+		end)
+	end,
+})
