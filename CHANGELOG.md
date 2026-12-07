@@ -72,6 +72,8 @@
   and saves feedback without clearing the active session.
 - Session files use schema version 4, which adds the diff review and the side
   of each comment. Older session files still load.
+- A branch review follows the fork point after a rebase onto a newer base,
+  instead of comparing against the commit the branch used to start from.
 
 ## v0.2.0 - 2026-08-12
 

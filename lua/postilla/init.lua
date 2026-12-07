@@ -584,7 +584,15 @@ function M.diff(base_ref, options)
 	-- compare two branches, so start again from the same revision name.
 	local moved = review ~= nil and not git.is_ancestor(root, review.base, "HEAD")
 	local changed_base = review ~= nil and base_ref ~= nil and base_ref ~= review.base_ref
-	if not review or moved or changed_base then
+	-- A review against another revision follows the fork point, as a pull request does.
+	-- After a rebase onto a newer main the old fork point is still in the history, but the
+	-- branch no longer starts there. A review of HEAD keeps the commit it started on.
+	local forked = false
+	if review and not moved and not changed_base and requested ~= "HEAD" and not requested:match("^HEAD[~^]") then
+		local current = review_model.new(root, requested)
+		forked = current ~= nil and current.base ~= review.base
+	end
+	if not review or moved or changed_base or forked then
 		local created, resolve_error = review_model.new(root, requested)
 		if not created then
 			vim.notify(string.format("Could not resolve %s: %s", requested, resolve_error), vim.log.levels.ERROR)
@@ -628,6 +636,17 @@ function M.diff(base_ref, options)
 				state.review.base:sub(1, 7),
 				review.base_ref,
 				review.base:sub(1, 7)
+			),
+			vim.log.levels.INFO
+		)
+	end
+	if forked then
+		vim.notify(
+			string.format(
+				"Postilla: HEAD now forks from %s at %s, comparing against it instead of %s",
+				review.base_ref,
+				review.base:sub(1, 7),
+				state.review.base:sub(1, 7)
 			),
 			vim.log.levels.INFO
 		)
