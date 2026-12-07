@@ -288,91 +288,30 @@ test("captures a normalized line range with surrounding context", function()
 	vim.api.nvim_buf_delete(bufnr, { force = true })
 end)
 
-test("registers the configured comment keymap in Normal and Visual modes", function()
-	local postilla = require("postilla")
-	local keymap = "<leader>rC"
-	local original_comment = postilla.comment
-	local captured_start
-	local captured_end
-
-	postilla.setup({ keymap = keymap })
-	local normal_mapping = vim.fn.maparg(keymap, "n", false, true)
-	local visual_mapping = vim.fn.maparg(keymap, "x", false, true)
-	assert_true(normal_mapping.callback ~= nil, "Normal-mode comment mapping is missing")
-	assert_true(visual_mapping.callback ~= nil, "Visual-mode comment mapping is missing")
-
-	local bufnr = vim.api.nvim_get_current_buf()
-	vim.bo[bufnr].swapfile = false
-	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "one", "two", "three", "four" })
-	vim.bo[bufnr].modified = false
-	vim.api.nvim_win_set_cursor(0, { 2, 0 })
-	vim.cmd("normal! Vj")
-
-	postilla.comment = function(start_line, end_line)
-		captured_start = start_line
-		captured_end = end_line
-	end
-	visual_mapping.callback()
-	postilla.comment = original_comment
-	vim.api.nvim_feedkeys("\27", "nx", false)
-
-	assert_equal(2, captured_start)
-	assert_equal(3, captured_end)
-	assert_equal("two", vim.api.nvim_buf_get_lines(bufnr, 1, 2, false)[1])
-	assert_equal("three", vim.api.nvim_buf_get_lines(bufnr, 2, 3, false)[1])
-end)
-
-test("creates a range comment from the Visual-mode keymap", function()
-	local postilla = require("postilla")
-	local revdiff = require("postilla.revdiff")
-	local state = require("postilla.state")
-	local storage = require("postilla.storage")
-	local state_root = temporary_directory("postilla-visual-range-state")
-	local keymap = "<leader>rR"
-	local bufnr = vim.api.nvim_get_current_buf()
-
-	postilla.setup({ keymap = keymap, state_dir = state_root })
-	vim.bo[bufnr].swapfile = false
-	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "one", "two", "three", "four" })
-	vim.bo[bufnr].modified = false
-	vim.api.nvim_win_set_cursor(0, { 2, 0 })
-	vim.cmd("normal! Vj")
-	vim.fn.maparg(keymap, "x", false, true).callback()
-	vim.api.nvim_buf_set_lines(0, 0, -1, false, { "Review this range" })
-	vim.fn.maparg("<C-s>", "i", false, true).callback()
-
-	assert_equal(1, #state.comments)
-	assert_equal("range", state.comments[1].scope)
-	assert_equal(2, state.comments[1].start_line)
-	assert_equal(3, state.comments[1].end_line)
-	assert_equal("Review this range", state.comments[1].comment)
-	assert_equal("## [No Name]:2-3 ( )\nReview this range\n", revdiff.build(state.comments))
-	assert_equal("n", vim.api.nvim_get_mode().mode)
-	assert_equal("two", vim.api.nvim_buf_get_lines(bufnr, 1, 2, false)[1])
-	assert_equal("three", vim.api.nvim_buf_get_lines(bufnr, 2, 3, false)[1])
-	assert_true(postilla.export())
-	assert_equal(1, #state.comments)
-	assert_true(state.active, "export should keep the review session active")
-
-	postilla.abort()
-	storage.setup()
-	vim.fn.delete(state_root, "rf")
-end)
-
 test("forwards an explicit Ex range to PostillaComment", function()
 	local postilla = require("postilla")
 	local original_comment = postilla.comment
 	local captured_start
 	local captured_end
 
+	local original_buf = vim.api.nvim_get_current_buf()
+	local bufnr = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "one", "two", "three", "four" })
+	vim.api.nvim_set_current_buf(bufnr)
+
 	vim.cmd("runtime plugin/postilla.lua")
 	postilla.comment = function(start_line, end_line)
 		captured_start = start_line
 		captured_end = end_line
 	end
-	vim.cmd("2,4PostillaComment")
+	-- Put the real function back even when the command fails, so later tests
+	-- don't run against the stub.
+	local ok, err = pcall(vim.cmd, "2,4PostillaComment")
 	postilla.comment = original_comment
+	vim.api.nvim_set_current_buf(original_buf)
+	vim.api.nvim_buf_delete(bufnr, { force = true })
 
+	assert_true(ok, err)
 	assert_equal(2, captured_start)
 	assert_equal(4, captured_end)
 end)

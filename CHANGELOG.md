@@ -4,11 +4,11 @@
 
 ### Added
 
-- Line-range comments through Visual-mode keymaps and Ex command ranges.
+- Line-range comments from Visual mode and Ex command ranges.
 - Range highlighting while writing and range locations in the comment editor.
 - Extmark anchors that follow edited buffers and relocate restored comments.
 - Stale comment detection with warning markers and safe export blocking.
-- Next and previous comment navigation with optional keymaps.
+- Next and previous comment navigation.
 - Review preview with source jumps and non-destructive export.
 - Virtual-line markers and clearer comment-editor controls.
 - Diff review with `:PostillaDiff [revision]`: a files panel, the old version,
@@ -19,7 +19,7 @@
   Comments on added or changed lines are exported as `(+)` records.
 - Reviewed marks per file that clear when the file changes again.
 - `:PostillaNextFile`, `:PostillaPrevFile`, `:PostillaReviewed`, and
-  `:PostillaDiffClose`, with optional keymaps.
+  `:PostillaDiffClose`.
 - `:PostillaPanel` to hide the files panel and give its space to the diff.
 - File groups in the panel (Implementation, Tests, Documentation,
   Generated) that can be folded, set by path, generated-code headers, or
@@ -97,6 +97,11 @@
   characters are never cut in half.
 - Leaving the split diff restores the window options it changed, such as
   folds and 'fillchars'.
+
+### Removed
+
+- The `keymap` option. Map `:PostillaComment` and the other commands
+  yourself, for example with lazy.nvim's `keys`.
 
 ## v0.2.0 - 2026-08-12
 

@@ -20,15 +20,6 @@ local M = {}
 
 local config = {
 	context_lines = 5,
-	keymap = nil,
-	next_keymap = nil,
-	previous_keymap = nil,
-	diff_keymap = nil,
-	next_file_keymap = nil,
-	previous_file_keymap = nil,
-	reviewed_keymap = nil,
-	panel_keymap = nil,
-	layout_keymap = nil,
 	icons = "default",
 	marker = {
 		style = "virtual_line",
@@ -487,43 +478,6 @@ function M.setup(opts)
 			refresh_buffer_markers(bufnrs)
 		end,
 	})
-
-	if config.keymap then
-		vim.keymap.set("n", config.keymap, M.comment, { desc = "Add Postilla comment" })
-		vim.keymap.set("x", config.keymap, function()
-			local anchor_line = vim.fn.line("v")
-			local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
-			M.comment(anchor_line, cursor_line)
-		end, { desc = "Add Postilla range comment" })
-	end
-	if config.next_keymap then
-		vim.keymap.set("n", config.next_keymap, M.next, { desc = "Next Postilla comment" })
-	end
-	if config.previous_keymap then
-		vim.keymap.set("n", config.previous_keymap, M.previous, { desc = "Previous Postilla comment" })
-	end
-	if config.diff_keymap then
-		vim.keymap.set("n", config.diff_keymap, function()
-			M.diff()
-		end, { desc = "Open Postilla diff review" })
-	end
-	if config.next_file_keymap then
-		vim.keymap.set("n", config.next_file_keymap, M.next_file, { desc = "Next Postilla review file" })
-	end
-	if config.previous_file_keymap then
-		vim.keymap.set("n", config.previous_file_keymap, M.previous_file, { desc = "Previous Postilla review file" })
-	end
-	if config.reviewed_keymap then
-		vim.keymap.set("n", config.reviewed_keymap, M.toggle_reviewed, { desc = "Toggle Postilla file reviewed" })
-	end
-	if config.panel_keymap then
-		vim.keymap.set("n", config.panel_keymap, M.toggle_panel, { desc = "Toggle Postilla files panel" })
-	end
-	if config.layout_keymap then
-		vim.keymap.set("n", config.layout_keymap, function()
-			M.layout()
-		end, { desc = "Switch Postilla diff layout" })
-	end
 end
 
 --- Start or restore a review session. options.quiet skips the messages, for

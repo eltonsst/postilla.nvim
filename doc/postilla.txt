@@ -57,28 +57,22 @@ With lazy.nvim:
 >
   {
     "eltonsst/postilla.nvim",
-    config = function()
-      require("postilla").setup({
-        keymap = "<leader>rc",
-        next_keymap = "]r",
-        previous_keymap = "[r",
-      })
-    end,
+    lazy = false,
+    keys = {
+      { "<leader>rc", ":PostillaComment<CR>", mode = { "n", "x" } },
+      { "]r", "<cmd>PostillaNext<CR>" },
+      { "[r", "<cmd>PostillaPrev<CR>" },
+    },
   }
 <
+Postilla has no keymap options: map its commands like any other.
+`lazy = false` keeps the commands available from startup, and lets Postilla
+reopen a diff review after :restart.
+
 Default configuration:
 >
   require("postilla").setup({
     context_lines = 5,
-    keymap = nil,
-    next_keymap = nil,
-    previous_keymap = nil,
-    diff_keymap = nil,
-    next_file_keymap = nil,
-    previous_file_keymap = nil,
-    reviewed_keymap = nil,
-    panel_keymap = nil,
-    layout_keymap = nil,
     icons = "default",
     state_dir = nil,
     marker = {
@@ -105,42 +99,6 @@ Options:
                                                         *postilla-context_lines*
 context_lines~
     Number of lines captured before and after the reviewed line.
-
-                                                        *postilla-keymap*
-keymap~
-    Optional Normal- and Visual-mode mapping for :PostillaComment.
-
-						*postilla-next_keymap*
-next_keymap~
-    Optional Normal-mode mapping for :PostillaNext.
-
-						*postilla-previous_keymap*
-previous_keymap~
-    Optional Normal-mode mapping for :PostillaPrev.
-
-						*postilla-diff_keymap*
-diff_keymap~
-    Optional Normal-mode mapping for :PostillaDiff.
-
-						*postilla-next_file_keymap*
-next_file_keymap~
-    Optional Normal-mode mapping for :PostillaNextFile.
-
-						*postilla-previous_file_keymap*
-previous_file_keymap~
-    Optional Normal-mode mapping for :PostillaPrevFile.
-
-						*postilla-reviewed_keymap*
-reviewed_keymap~
-    Optional Normal-mode mapping for :PostillaReviewed.
-
-						*postilla-panel_keymap*
-panel_keymap~
-    Optional Normal-mode mapping for :PostillaPanel.
-
-						*postilla-layout_keymap*
-layout_keymap~
-    Optional Normal-mode mapping for :PostillaLayout.
 
 						*postilla-icons*
 icons~
@@ -205,9 +163,9 @@ COMMANDS                                          *postilla-commands*
     selected range. By default it uses a bottom split so the reviewed code
     stays visible. Press <C-s> to save or <Esc> in normal mode to cancel.
 
-    When the configured keymap is used in Visual mode, the comment is attached
-    to every selected line. Character and block selections expand to complete
-    lines. The command also accepts an explicit Ex range:
+    Started from Visual mode, the comment is attached to every selected line.
+    Character and block selections expand to complete lines. The command also
+    accepts an explicit Ex range:
 >
   :10,15PostillaComment
 <

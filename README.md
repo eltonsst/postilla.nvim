@@ -31,13 +31,19 @@ With [lazy.nvim](https://github.com/folke/lazy.nvim):
 ```lua
 {
   "eltonsst/postilla.nvim",
-  opts = {
-    keymap = "<leader>rc",
-    next_keymap = "]r",
-    previous_keymap = "[r",
+  lazy = false,
+  keys = {
+    { "<leader>rc", ":PostillaComment<CR>", mode = { "n", "x" }, desc = "Postilla comment" },
+    { "]r", "<cmd>PostillaNext<CR>", desc = "Next Postilla comment" },
+    { "[r", "<cmd>PostillaPrev<CR>", desc = "Previous Postilla comment" },
   },
 }
 ```
+
+Postilla has no keymap options: map its commands like any other. Started
+from Visual mode, `:PostillaComment` comments on the selected lines.
+`lazy = false` keeps the commands available from startup, and lets Postilla
+reopen a diff review after `:restart`.
 
 Postilla also works without `setup()`. You can use its commands directly.
 
@@ -55,7 +61,7 @@ Move the cursor to a line and add a comment:
 :PostillaComment
 ```
 
-If you configured the example keymap, press `<leader>rc` instead.
+With the example mappings, press `<leader>rc` instead.
 
 To comment on a range, select the lines in Visual mode and press `<leader>rc`.
 Character and block selections are expanded to complete lines.
@@ -79,7 +85,7 @@ commented line:
 In the split diff, comments sit at the end of the line instead, so the two
 sides stay aligned.
 
-Use `]r` and `[r` to move between comments with the example configuration.
+Use `]r` and `[r` to move between comments with the example mappings.
 Preview the complete feedback without ending the session:
 
 ```vim
@@ -109,7 +115,7 @@ Postilla opens a new tab with three windows:
 - the old version of the file, read-only
 - the working file, which you can still edit
 
-Comment on any line with `:PostillaComment` or your keymap. A comment in the
+Comment on any line with `:PostillaComment` or your mapping. A comment in the
 old version marks a deleted line; a comment in the working file marks an added
 or unchanged line.
 
@@ -262,15 +268,6 @@ These are the default options:
 ```lua
 require("postilla").setup({
   context_lines = 5,
-  keymap = nil,
-  next_keymap = nil,
-  previous_keymap = nil,
-  diff_keymap = nil,
-  next_file_keymap = nil,
-  previous_file_keymap = nil,
-  reviewed_keymap = nil,
-  panel_keymap = nil,
-  layout_keymap = nil,
   icons = "default",
   state_dir = nil,
   marker = {
@@ -294,14 +291,6 @@ require("postilla").setup({
 ```
 
 - `context_lines`: lines saved before and after the reviewed line.
-- `keymap`: shortcut for adding a line or Visual-range comment.
-- `next_keymap` and `previous_keymap`: optional navigation shortcuts.
-- `diff_keymap`: optional shortcut for `:PostillaDiff`.
-- `next_file_keymap` and `previous_file_keymap`: optional shortcuts for moving
-  between changed files.
-- `reviewed_keymap`: optional shortcut for `:PostillaReviewed`.
-- `panel_keymap`: optional shortcut for `:PostillaPanel`.
-- `layout_keymap`: optional shortcut for `:PostillaLayout`.
 - `icons`: `"default"`, `"ascii"`, or a table of symbols to replace. See
   [Icons](#icons).
 - `state_dir`: custom directory for Postilla state.
