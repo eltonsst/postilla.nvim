@@ -1,18 +1,19 @@
 local groups = require("postilla.groups")
 local icons = require("postilla.icons")
+local text = require("postilla.text")
 
 local M = {}
 
+-- Modified is the usual case, so it stays quiet and the rarer added,
+-- deleted, and renamed files stand out.
 local STATUS_HIGHLIGHT = {
 	A = "PostillaPanelAdded",
-	M = "PostillaPanelChanged",
+	M = "PostillaPanelDim",
 	R = "PostillaPanelChanged",
 	D = "PostillaPanelRemoved",
 }
 
-local function display_width(text)
-	return vim.fn.strdisplaywidth(text)
-end
+local display_width = text.width
 
 local function segments_width(segments)
 	local width = 0
@@ -29,42 +30,30 @@ function M.shorten_path(path, max_width)
 	if display_width(path) <= max_width then
 		return path
 	end
-	if max_width <= 1 then
-		return max_width == 1 and "…" or ""
+	local ellipsis = icons.get().ellipsis
+	local ellipsis_width = display_width(ellipsis)
+	if max_width <= ellipsis_width then
+		return vim.fn.strcharpart(ellipsis, 0, math.max(max_width, 0))
 	end
 
 	local segments = vim.split(path, "/", { plain = true })
 	local kept
 	for index = #segments, 1, -1 do
 		local candidate = kept and (segments[index] .. "/" .. kept) or segments[index]
-		if display_width("…/" .. candidate) > max_width then
+		if display_width(ellipsis .. "/" .. candidate) > max_width then
 			break
 		end
 		kept = candidate
 	end
 	if kept then
-		return "…/" .. kept
+		return ellipsis .. "/" .. kept
 	end
 
 	-- Not even the last directory fits: keep the end of it.
 	local last = segments[#segments]
+	local room = max_width - ellipsis_width
 	local length = vim.fn.strchars(last)
-	return "…" .. vim.fn.strcharpart(last, length - (max_width - 1), max_width - 1)
-end
-
-local function shorten_end(text, max_width)
-	if display_width(text) <= max_width then
-		return text
-	end
-	if max_width <= 1 then
-		return "…"
-	end
-
-	local shortened = text
-	while display_width(shortened) > max_width - 1 do
-		shortened = vim.fn.strcharpart(shortened, 0, vim.fn.strchars(shortened) - 1)
-	end
-	return shortened .. "…"
+	return ellipsis .. vim.fn.strcharpart(last, length - room, room)
 end
 
 -- File-type icon from mini.icons or nvim-web-devicons, when one is installed
@@ -93,12 +82,106 @@ local function file_icon(name)
 	return nil
 end
 
+-- The comment count of a file, with the stale symbol when one of its
+-- comments no longer matches the code, since those block the export.
+local function comment_cell(file, options)
+	local count = options.comment_count and options.comment_count(file) or 0
+	if count == 0 then
+		return "", nil
+	end
+	local symbols = icons.get()
+	local stale = options.stale_count and options.stale_count(file) or 0
+	if stale > 0 then
+		return string.format("%s %d", symbols.stale, count), "PostillaPanelStale"
+	end
+	return string.format("%s %d", symbols.comment, count), "PostillaPanelComments"
+end
+
+local function count_cells(file)
+	local added = (file.added or 0) > 0 and ("+" .. file.added) or ""
+	local removed = (file.removed or 0) > 0 and ("-" .. file.removed) or ""
+	return added, removed
+end
+
+local function counts_width(widths)
+	local gap = (widths.added > 0 and widths.removed > 0) and 1 or 0
+	return widths.added + gap + widths.removed
+end
+
+-- Width of each column on the right, across all files, so the counts of
+-- every line start at the same column.
+local function column_widths(files, options)
+	local widths = { comments = 0, added = 0, removed = 0 }
+	local has_binary = false
+	for _, file in ipairs(files) do
+		widths.comments = math.max(widths.comments, display_width((comment_cell(file, options))))
+		if file.binary then
+			has_binary = true
+		else
+			local added, removed = count_cells(file)
+			widths.added = math.max(widths.added, #added)
+			widths.removed = math.max(widths.removed, #removed)
+		end
+	end
+	-- A binary file shows "binary" where the line counts go.
+	while has_binary and counts_width(widths) < #"binary" do
+		widths.added = widths.added + 1
+	end
+	return widths
+end
+
+local function field(cell, width, align_left)
+	local padding = string.rep(" ", math.max(width - display_width(cell), 0))
+	return align_left and (cell .. padding) or (padding .. cell)
+end
+
+-- The right-hand columns of a file line: comments, added, and removed lines.
+-- Every line has the same columns, so they line up like a table.
+local function right_segments(file, options, widths, dim)
+	local columns = {}
+	local function add(gap, cell, width, highlight, align_left)
+		if width > 0 then
+			table.insert(columns, { gap, field(cell, width, align_left), highlight })
+		end
+	end
+
+	local comments, comments_highlight = comment_cell(file, options)
+	if dim and comments_highlight == "PostillaPanelComments" then
+		comments_highlight = "PostillaPanelReviewed"
+	end
+	add("  ", comments, widths.comments, comments_highlight)
+
+	if file.binary then
+		add("  ", "binary", counts_width(widths), "PostillaPanelReviewed")
+	else
+		local added, removed = count_cells(file)
+		add("  ", added, widths.added, dim and "PostillaPanelReviewed" or "PostillaPanelAdded")
+		add(
+			widths.added > 0 and " " or "  ",
+			removed,
+			widths.removed,
+			dim and "PostillaPanelReviewed" or "PostillaPanelRemoved",
+			true
+		)
+	end
+
+	local segments = {}
+	for index, column in ipairs(columns) do
+		if index > 1 then
+			table.insert(segments, { column[1] })
+		end
+		table.insert(segments, { column[2], column[3] })
+	end
+	return segments
+end
+
 -- A file line, like a pull-request file list: state, status, icon, the file
 -- name, its directory dimmed, and the comment and line counts aligned on the
--- right when the panel width is known.
-local function file_segments(file, options)
+-- right when the panel width is known. Reviewed files are dimmed whole.
+local function file_segments(file, options, widths)
 	local symbols = icons.get()
 	local is_current = options.current == file.path
+	local dim = file.reviewed == true
 	local state_width = math.max(display_width(symbols.current), display_width(symbols.reviewed))
 	local state = (is_current and symbols.current) or (file.reviewed and symbols.reviewed) or ""
 
@@ -114,48 +197,22 @@ local function file_segments(file, options)
 			is_current and "PostillaPanelCurrent" or "PostillaPanelReviewed",
 		},
 		{ " " },
-		{ file.status, STATUS_HIGHLIGHT[file.status] },
+		{ file.status, dim and "PostillaPanelReviewed" or STATUS_HIGHLIGHT[file.status] },
 		{ " " },
 	}
 	local icon, icon_highlight = file_icon(name)
 	if icon then
-		table.insert(left, { icon, icon_highlight })
+		table.insert(left, { icon, dim and "PostillaPanelReviewed" or icon_highlight })
 		table.insert(left, { " " })
 	end
 
-	local right = {}
-	local function push_right(text, highlight, gap)
-		if #right > 0 then
-			table.insert(right, { gap })
-		end
-		table.insert(right, { text, highlight })
-	end
-
-	local comment_count = options.comment_count and options.comment_count(file) or 0
-	if comment_count > 0 then
-		push_right(string.format("%s %d", symbols.comment, comment_count), "PostillaPanelComments", "  ")
-	end
-	if file.binary then
-		push_right("binary", "PostillaPanelReviewed", "  ")
-	else
-		if (file.added or 0) > 0 then
-			push_right(string.format("+%d", file.added), "PostillaPanelAdded", "  ")
-		end
-		if (file.removed or 0) > 0 then
-			push_right(
-				string.format("-%d", file.removed),
-				"PostillaPanelRemoved",
-				(file.added or 0) > 0 and " " or "  "
-			)
-		end
-	end
-
+	local right = right_segments(file, options, widths, dim)
 	local width = options.width
 	local right_width = #right > 0 and segments_width(right) + 2 or 0
 	if width then
-		name = shorten_end(name, math.max(width - segments_width(left) - right_width, 1))
+		name = text.truncate(name, math.max(width - segments_width(left) - right_width, 1), symbols.ellipsis)
 	end
-	local name_highlight = (file.reviewed and "PostillaPanelReviewed") or (is_current and "PostillaPanelCurrent") or nil
+	local name_highlight = (dim and "PostillaPanelReviewed") or (is_current and "PostillaPanelCurrent") or nil
 	table.insert(left, { name, name_highlight })
 
 	if directory ~= "" then
@@ -178,7 +235,10 @@ local function file_segments(file, options)
 	return left
 end
 
-local function group_segments(group, files, collapsed)
+-- A group heading with its progress on the right, ticked when every file of
+-- the group is reviewed.
+local function group_segments(group, files, collapsed, width)
+	local symbols = icons.get()
 	local reviewed = 0
 	for _, file in ipairs(files) do
 		if file.reviewed then
@@ -186,38 +246,68 @@ local function group_segments(group, files, collapsed)
 		end
 	end
 
-	return {
-		{ (collapsed and icons.get().collapsed or icons.get().expanded) .. " ", "PostillaPanelGroup" },
+	local done = reviewed == #files
+	local left = {
+		{ (collapsed and symbols.collapsed or symbols.expanded) .. " ", "PostillaPanelGroup" },
 		{ groups.LABELS[group] or group, "PostillaPanelGroup" },
-		{ string.format("  %d/%d", reviewed, #files), "PostillaPanelReviewed" },
 	}
+	local progress = string.format("%d/%d", reviewed, #files)
+	if done then
+		progress = symbols.reviewed .. " " .. progress
+	end
+	local right = { progress, done and "PostillaPanelAdded" or "PostillaPanelDim" }
+
+	local padding = width and math.max(width - segments_width(left) - display_width(right[1]), 2) or 2
+	table.insert(left, { string.rep(" ", padding) })
+	table.insert(left, right)
+	return left
 end
 
 --- Build the panel content. Returns the lines, their highlights as
 --- { line, start_col, end_col, group } with 0-based byte columns, a map from
---- line number to file, and a map from line number to group name for the
---- group headings.
+--- line number to file, a map from line number to group name for the group
+--- headings, and a map from line number to the highlight of the whole line.
 ---
 --- options.grouped puts the files under a heading per group,
---- options.collapsed names the groups whose files are not listed, and
---- options.width is the width the lines are fitted to.
+--- options.collapsed names the groups whose files are not listed,
+--- options.width is the width the lines are fitted to, and
+--- options.comment_count and options.stale_count count a file's comments.
 function M.render(files, options)
 	options = options or {}
 	local lines = {}
 	local highlights = {}
 	local line_files = {}
 	local line_groups = {}
+	local line_highlights = {}
+	local widths = column_widths(files, options)
 
 	local function add_line(segments)
-		local text = ""
+		local line = ""
+		local line_marks = {}
 		for _, segment in ipairs(segments) do
-			local start_col = #text
-			text = text .. segment[1]
+			local start_col = #line
+			line = line .. segment[1]
 			if segment[2] then
-				table.insert(highlights, { #lines, start_col, #text, segment[2] })
+				table.insert(line_marks, { #lines, start_col, #line, segment[2] })
 			end
 		end
-		table.insert(lines, text)
+		-- Empty columns on the right leave trailing spaces behind.
+		line = line:gsub("%s+$", "")
+		for _, mark in ipairs(line_marks) do
+			mark[3] = math.min(mark[3], #line)
+			if mark[3] > mark[2] then
+				table.insert(highlights, mark)
+			end
+		end
+		table.insert(lines, line)
+	end
+
+	local function add_file(file)
+		add_line(file_segments(file, options, widths))
+		line_files[#lines] = file
+		if file.path == options.current then
+			line_highlights[#lines] = "PostillaPanelCurrentLine"
+		end
 	end
 
 	if options.grouped then
@@ -232,21 +322,19 @@ function M.render(files, options)
 			local group_files = by_group[group]
 			if group_files then
 				local collapsed = options.collapsed and options.collapsed[group] == true
-				add_line(group_segments(group, group_files, collapsed))
+				add_line(group_segments(group, group_files, collapsed, options.width))
 				line_groups[#lines] = group
 
 				if not collapsed then
 					for _, file in ipairs(group_files) do
-						add_line(file_segments(file, options))
-						line_files[#lines] = file
+						add_file(file)
 					end
 				end
 			end
 		end
 	else
 		for _, file in ipairs(files) do
-			add_line(file_segments(file, options))
-			line_files[#lines] = file
+			add_file(file)
 		end
 	end
 
@@ -254,24 +342,7 @@ function M.render(files, options)
 		table.insert(lines, options.empty_text or "  No changed files")
 	end
 
-	return lines, highlights, line_files, line_groups
-end
-
-function M.define_highlights()
-	local links = {
-		PostillaPanelAdded = "Added",
-		PostillaPanelChanged = "Changed",
-		PostillaPanelRemoved = "Removed",
-		PostillaPanelReviewed = "Comment",
-		PostillaPanelCurrent = "Title",
-		PostillaPanelComments = "DiagnosticInfo",
-		PostillaPanelGroup = "Directory",
-		PostillaPanelPath = "Comment",
-	}
-
-	for group, target in pairs(links) do
-		vim.api.nvim_set_hl(0, group, { link = target, default = true })
-	end
+	return lines, highlights, line_files, line_groups, line_highlights
 end
 
 return M

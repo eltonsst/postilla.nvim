@@ -8,8 +8,11 @@ local namespace = vim.api.nvim_create_namespace("postilla-unified")
 local comment_namespace = vim.api.nvim_create_namespace("postilla-unified-comments")
 local buffers = {}
 local rows_by_buffer = {}
--- Per buffer: the line-number extmark of each row and the row the cursor is on.
+-- Per buffer: the line-number extmark of each row, the row the cursor is on,
+-- and the rows marked for a comment being written.
 local numbers_by_buffer = {}
+-- Per buffer: the first row of every block of changed rows.
+local starts_by_buffer = {}
 
 local LINE_HIGHLIGHT = {
 	added = "PostillaDiffAdded",
@@ -33,6 +36,14 @@ local SIGN = {
 	removed = "-",
 	context = " ",
 }
+-- The +/- signs in the colour of the change, on the line's tint.
+local SIGN_HIGHLIGHT = {
+	added = "PostillaDiffAddedSign",
+	removed = "PostillaDiffRemovedSign",
+	context = "LineNr",
+}
+-- Numbers of the lines a comment is being written for.
+local MARKED_NUMBER_HIGHLIGHT = "PostillaSourceNr"
 
 --- Merge two versions of a file into one list of rows. Each row is
 --- { kind = "context" | "removed" | "added", old = line, new = line, text }.
@@ -144,38 +155,74 @@ function M.changed_ranges(old_text, new_text)
 	return { prefix, old_length - suffix }, { prefix, new_length - suffix }
 end
 
--- Pair each block of removed rows with the added rows that follow it, line by
--- line, and highlight the changed part of each pair.
+-- Comparing every removed row with every added row of a block costs their
+-- product. Larger blocks pair rows by position instead.
+local MAX_PAIRINGS = 2500
+
+--- Pair the removed rows of a block with the added rows they most likely
+--- became: each removed row takes the free added row that shares the most
+--- text with it at both ends. Returns a list of { removed, added } indexes.
+function M.pair_rows(rows, removed, added)
+	local found = {}
+	if #removed * #added > MAX_PAIRINGS then
+		for offset = 1, math.min(#removed, #added) do
+			table.insert(found, { removed[offset], added[offset] })
+		end
+		return found
+	end
+
+	local taken = {}
+	for _, old_index in ipairs(removed) do
+		local old_text = rows[old_index].text
+		local best, best_shared
+		for _, new_index in ipairs(added) do
+			if not taken[new_index] then
+				local old_range = M.changed_ranges(old_text, rows[new_index].text)
+				if old_range then
+					local shared = old_range[1] + #old_text - old_range[2]
+					if not best_shared or shared > best_shared then
+						best, best_shared = new_index, shared
+					end
+				end
+			end
+		end
+		if best then
+			taken[best] = true
+			table.insert(found, { old_index, best })
+		end
+	end
+	return found
+end
+
+-- Pair each block of removed rows with the added rows that follow it, and
+-- highlight the changed part of each pair.
 local function highlight_changed_words(bufnr, rows)
 	local index = 1
 	while index <= #rows do
 		if rows[index].kind ~= "removed" then
 			index = index + 1
 		else
-			local removed_start = index
+			local removed, added = {}, {}
 			while index <= #rows and rows[index].kind == "removed" do
+				table.insert(removed, index)
 				index = index + 1
 			end
-			local added_start = index
 			while index <= #rows and rows[index].kind == "added" do
+				table.insert(added, index)
 				index = index + 1
 			end
 
-			local pairs_count = math.min(added_start - removed_start, index - added_start)
-			for offset = 0, pairs_count - 1 do
-				local old_line = removed_start + offset
-				local new_line = added_start + offset
+			for _, pair in ipairs(M.pair_rows(rows, removed, added)) do
+				local old_line, new_line = pair[1], pair[2]
 				local old_range, new_range = M.changed_ranges(rows[old_line].text, rows[new_line].text)
-				if old_range then
-					for _, change in ipairs({ { old_line, old_range, "removed" }, { new_line, new_range, "added" } }) do
-						local line, range, kind = change[1], change[2], change[3]
-						if range[2] > range[1] then
-							vim.api.nvim_buf_set_extmark(bufnr, namespace, line - 1, range[1], {
-								end_col = range[2],
-								hl_group = TEXT_HIGHLIGHT[kind],
-								priority = 4200,
-							})
-						end
+				for _, change in ipairs({ { old_line, old_range, "removed" }, { new_line, new_range, "added" } }) do
+					local line, range, kind = change[1], change[2], change[3]
+					if range[2] > range[1] then
+						vim.api.nvim_buf_set_extmark(bufnr, namespace, line - 1, range[1], {
+							end_col = range[2],
+							hl_group = TEXT_HIGHLIGHT[kind],
+							priority = 4200,
+						})
 					end
 				end
 			end
@@ -227,6 +274,7 @@ function M.buffer(root, path)
 		callback = function()
 			rows_by_buffer[bufnr] = nil
 			numbers_by_buffer[bufnr] = nil
+			starts_by_buffer[bufnr] = nil
 		end,
 	})
 	vim.api.nvim_create_autocmd("CursorMoved", {
@@ -259,35 +307,53 @@ function M.render(bufnr, rows)
 	vim.bo[bufnr].modifiable = false
 	vim.api.nvim_buf_clear_namespace(bufnr, namespace, 0, -1)
 
-	local numbers = { marks = {}, texts = {}, cursor = nil }
+	local numbers = { marks = {}, texts = {}, cursor = nil, marked = nil }
+	local starts = {}
 	for index, row in ipairs(rows) do
 		numbers.texts[index] = string.format(number_format, row.old or "", row.new or "")
 		numbers.marks[index] = vim.api.nvim_buf_set_extmark(bufnr, namespace, index - 1, 0, {
 			virt_text = {
 				{ numbers.texts[index], NUMBER_HIGHLIGHT[row.kind] },
-				{ SIGN[row.kind] .. " ", LINE_HIGHLIGHT[row.kind] or "LineNr" },
+				{ SIGN[row.kind] .. " ", SIGN_HIGHLIGHT[row.kind] },
 			},
 			virt_text_pos = "inline",
 			right_gravity = false,
 			line_hl_group = LINE_HIGHLIGHT[row.kind],
 		})
+		if row.kind ~= "context" and (index == 1 or rows[index - 1].kind == "context") then
+			table.insert(starts, index)
+		end
 	end
 
 	highlight_changed_words(bufnr, rows)
 	rows_by_buffer[bufnr] = rows
 	numbers_by_buffer[bufnr] = numbers
+	starts_by_buffer[bufnr] = starts
 end
 
-local function set_number(bufnr, numbers, index, highlight)
+--- The first line of every block of changed lines.
+function M.change_starts(bufnr)
+	return starts_by_buffer[bufnr] or {}
+end
+
+-- Redraw the number of a row. The lines a comment is being written for win
+-- over the cursor's line, so the whole range stays marked.
+local function set_number(bufnr, numbers, index)
 	local row = M.rows_of(bufnr)[index]
 	if not row or not numbers.marks[index] then
 		return
 	end
+	local highlight = NUMBER_HIGHLIGHT[row.kind]
+	if numbers.marked and index >= numbers.marked[1] and index <= numbers.marked[2] then
+		highlight = MARKED_NUMBER_HIGHLIGHT
+	elseif index == numbers.cursor then
+		highlight = CURSOR_NUMBER_HIGHLIGHT
+	end
 	vim.api.nvim_buf_set_extmark(bufnr, namespace, index - 1, 0, {
 		id = numbers.marks[index],
 		virt_text = {
-			{ numbers.texts[index], highlight or NUMBER_HIGHLIGHT[row.kind] },
-			{ SIGN[row.kind] .. " ", LINE_HIGHLIGHT[row.kind] or "LineNr" },
+			{ numbers.texts[index], highlight },
+			{ SIGN[row.kind] .. " ", SIGN_HIGHLIGHT[row.kind] },
 		},
 		virt_text_pos = "inline",
 		right_gravity = false,
@@ -303,11 +369,29 @@ function M.highlight_cursor_number(bufnr, line)
 	if not numbers or numbers.cursor == line then
 		return
 	end
-	if numbers.cursor then
-		set_number(bufnr, numbers, numbers.cursor, nil)
-	end
-	set_number(bufnr, numbers, line, CURSOR_NUMBER_HIGHLIGHT)
+	local previous = numbers.cursor
 	numbers.cursor = line
+	if previous then
+		set_number(bufnr, numbers, previous)
+	end
+	set_number(bufnr, numbers, line)
+end
+
+--- Mark the numbers of rows first to last, while a comment is written for
+--- them. The rows keep their diff colour, so it stays visible whether the
+--- comment is about added or removed lines. Without rows, clear the mark.
+function M.mark_rows(bufnr, first, last)
+	local numbers = numbers_by_buffer[bufnr]
+	if not numbers then
+		return
+	end
+	local previous = numbers.marked
+	numbers.marked = first and { first, last } or nil
+	for _, range in ipairs({ previous or { 1, 0 }, numbers.marked or { 1, 0 } }) do
+		for index = range[1], range[2] do
+			set_number(bufnr, numbers, index)
+		end
+	end
 end
 
 --- Find the buffer line that shows the given line of the "old" or "new"
@@ -417,32 +501,39 @@ end
 
 --- Draw a marker for every comment of the file. The comments live in the
 --- old version and the working file; the unified buffer only mirrors them.
-function M.draw_comments(bufnr, comments)
+--- options is the marker option: style "virtual_line" draws a card below the
+--- commented lines, with up to max_lines lines of the comment, and "eol" a
+--- label at the end of the last commented line. The unified layout is a
+--- single window, so a card cannot push another side out of line.
+function M.draw_comments(bufnr, comments, options)
 	if not vim.api.nvim_buf_is_valid(bufnr) then
 		return
 	end
 	vim.api.nvim_buf_clear_namespace(bufnr, comment_namespace, 0, -1)
+	options = options or {}
+	local cards = options.style == "virtual_line"
+	local width = cards and markers.text_width(bufnr) or nil
 
 	for _, comment in ipairs(comments) do
 		local side = comment.side == "old" and "old" or "new"
 		local start_line = comment.start_line or comment.line
 		local line = M.find_line(bufnr, side, comment.end_line or start_line)
 
-		if line then
+		if line and cards then
 			vim.api.nvim_buf_set_extmark(bufnr, comment_namespace, line - 1, 0, {
-				virt_text = {
-					{
-						markers.format_virt_text(
-							comment.id,
-							comment.comment,
-							start_line,
-							comment.end_line,
-							comment.stale
-						),
-						comment.stale and "DiagnosticWarn" or "DiagnosticInfo",
-					},
-				},
+				virt_lines = markers.card_lines(comment, { max_lines = options.max_lines, width = width }),
+			})
+		elseif line then
+			vim.api.nvim_buf_set_extmark(bufnr, comment_namespace, line - 1, 0, {
+				virt_text = markers.label_chunks(
+					comment.id,
+					comment.comment,
+					start_line,
+					comment.end_line,
+					comment.stale
+				),
 				virt_text_pos = "eol",
+				hl_mode = "combine",
 			})
 		end
 	end

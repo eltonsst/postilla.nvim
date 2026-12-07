@@ -20,6 +20,33 @@ local function assert_true(value, message)
 	end
 end
 
+-- The text of a list of virtual-text chunks, without trailing padding.
+local function chunks_text(chunks)
+	local text = ""
+	for _, chunk in ipairs(chunks) do
+		text = text .. chunk[1]
+	end
+	return (text:gsub("%s+$", ""))
+end
+
+-- The 0-based rows of a list of extmarks, as "1|2|3".
+local function extmark_rows(marks)
+	local rows = {}
+	for _, mark in ipairs(marks) do
+		table.insert(rows, mark[2])
+	end
+	return table.concat(rows, "|")
+end
+
+-- Marks of the lines a comment is being written for.
+local function source_marks(bufnr)
+	local namespace = vim.api.nvim_get_namespaces()["postilla-comment-source"]
+	if not namespace then
+		return {}
+	end
+	return vim.api.nvim_buf_get_extmarks(bufnr, namespace, 0, -1, { details = true })
+end
+
 local function temporary_directory(label)
 	local path = vim.fn.tempname() .. "-" .. label
 	vim.fn.mkdir(path, "p")
@@ -30,28 +57,28 @@ test("formats virtual text with a compact preview", function()
 	local markers = require("postilla.markers")
 	local label = markers.format_virt_text("R1", "> Consider extracting this helper because it is long")
 
-	assert_equal("💬 R1. Consider extracting this helpe...", label)
+	assert_equal("◆ R1  Consider extracting this help…", label)
 end)
 
 test("formats multiline virtual text with an ellipsis", function()
 	local markers = require("postilla.markers")
 	local label = markers.format_virt_text("R2", "First line\nSecond line")
 
-	assert_equal("💬 R2. First line...", label)
+	assert_equal("◆ R2  First line…", label)
 end)
 
 test("includes the selected range in virtual text", function()
 	local markers = require("postilla.markers")
 	local label = markers.format_virt_text("R3", "Review this block", 4, 7)
 
-	assert_equal("💬 R3 [4-7]. Review this block", label)
+	assert_equal("◆ R3 4-7  Review this block", label)
 end)
 
 test("marks stale review comments in virtual text", function()
 	local markers = require("postilla.markers")
 	local label = markers.format_virt_text("R4", "Original code changed", 8, nil, true)
 
-	assert_equal("⚠ R4. Original code changed", label)
+	assert_equal("⚠ R4  Original code changed", label)
 end)
 
 test("tracks line ranges as the buffer changes", function()
@@ -170,7 +197,7 @@ test("refreshes an existing marker in place", function()
 	local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, namespace, 0, -1, { details = true })
 	assert_equal(1, #extmarks)
 	assert_equal(comment.extmark_id, extmarks[1][1])
-	assert_equal("💬 R1. new text", extmarks[1][4].virt_text[1][1])
+	assert_equal("◆ R1  new text", chunks_text(extmarks[1][4].virt_text))
 end)
 
 test("places a range comment marker on the final selected line", function()
@@ -191,7 +218,7 @@ test("places a range comment marker on the final selected line", function()
 	local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, namespace, 0, -1, { details = true })
 	assert_equal(1, #extmarks)
 	assert_equal(3, extmarks[1][2])
-	assert_equal("💬 R1 [2-4]. Review this block", extmarks[1][4].virt_text[1][1])
+	assert_equal("◆ R1 2-4  Review this block", chunks_text(extmarks[1][4].virt_text))
 end)
 
 test("renders comments below the source with virtual-line markers", function()
@@ -205,7 +232,39 @@ test("renders comments below the source with virtual-line markers", function()
 	})
 
 	local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, namespace, 0, -1, { details = true })
-	assert_equal("  └─ 💬 R1. Review this", extmarks[1][4].virt_lines[1][1][1])
+	local box = extmarks[1][4].virt_lines
+	assert_equal(3, #box)
+	assert_true(vim.startswith(chunks_text(box[1]), " ╭─ ◆ R1  line 1 ─"), chunks_text(box[1]))
+	assert_true(vim.endswith(chunks_text(box[1]), "─╮"), chunks_text(box[1]))
+	assert_true(vim.startswith(chunks_text(box[2]), " │ Review this "), chunks_text(box[2]))
+	assert_true(chunks_text(box[3]):find(" :PostillaEdit R1 ─╯", 1, true) ~= nil, chunks_text(box[3]))
+end)
+
+test("fits a comment box in a window whose sign column appears with it", function()
+	local markers = require("postilla.markers")
+	local namespace = vim.api.nvim_create_namespace("postilla-box-width-test")
+	local previous = vim.api.nvim_get_current_buf()
+	local bufnr = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "target" })
+	vim.api.nvim_set_current_buf(bufnr)
+	vim.wo.number = true
+	vim.wo.signcolumn = "auto"
+	vim.cmd.redraw()
+
+	-- The range sign makes the sign column appear, but only at the next redraw.
+	markers.place({ id = "R1", bufnr = bufnr, line = 1, comment = "Review this" }, namespace, {
+		style = "virtual_line",
+	})
+	vim.cmd.redraw()
+	local box = vim.api.nvim_buf_get_extmarks(bufnr, namespace, 0, -1, { details = true })[1][4].virt_lines
+	local info = vim.fn.getwininfo(vim.api.nvim_get_current_win())[1]
+	local number = vim.wo.number
+
+	vim.api.nvim_set_current_buf(previous)
+	vim.wo.number = false
+	vim.api.nvim_buf_delete(bufnr, { force = true })
+	assert_true(number)
+	assert_equal(info.width - info.textoff - 1, vim.fn.strdisplaywidth(chunks_text(box[1])))
 end)
 
 test("captures a normalized line range with surrounding context", function()
@@ -329,7 +388,6 @@ test("returns to Normal mode after saving a comment", function()
 	vim.bo[original_buf].modified = false
 	vim.api.nvim_win_set_cursor(original_win, { 3, 0 })
 	local original_view = vim.api.nvim_win_call(original_win, vim.fn.winsaveview)
-	local original_matches = vim.api.nvim_win_call(original_win, vim.fn.getmatches)
 
 	ui.open_comment_window({ file = "lua/example.lua", line = 3, bufnr = original_buf }, function(comment)
 		saved_comment = comment
@@ -338,9 +396,13 @@ test("returns to Normal mode after saving a comment", function()
 	assert_true(comment_win ~= original_win, "comment editor did not open in a separate window")
 	assert_equal("", vim.api.nvim_win_get_config(comment_win).relative)
 	assert_true(vim.wo[comment_win].winfixheight, "comment split height is not fixed")
-	local highlighted_matches = vim.api.nvim_win_call(original_win, vim.fn.getmatches)
-	assert_equal(#original_matches + 1, #highlighted_matches)
+	assert_true(not vim.wo[comment_win].number, "the comment window should not show line numbers")
+	assert_equal(1, #source_marks(original_buf))
+	local placeholder = vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })
+	assert_equal(1, #placeholder, "the empty comment window should show a placeholder")
 	vim.api.nvim_buf_set_lines(0, 0, -1, false, { "Please simplify this" })
+	vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+	assert_equal(0, #vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, {}), "typing should remove the placeholder")
 
 	local save_mapping = vim.fn.maparg("<C-s>", "i", false, true)
 	local original_stopinsert = vim.cmd.stopinsert
@@ -359,8 +421,7 @@ test("returns to Normal mode after saving a comment", function()
 	local restored_view = vim.api.nvim_win_call(original_win, vim.fn.winsaveview)
 	assert_equal(original_view.lnum, restored_view.lnum)
 	assert_equal(original_view.topline, restored_view.topline)
-	local restored_matches = vim.api.nvim_win_call(original_win, vim.fn.getmatches)
-	assert_equal(#original_matches, #restored_matches)
+	assert_equal(0, #source_marks(original_buf))
 	assert_equal("Please simplify this", saved_comment)
 end)
 
@@ -382,15 +443,27 @@ test("shows and highlights the full range while writing a comment", function()
 
 	local comment_win = vim.api.nvim_get_current_win()
 	assert_true(vim.wo[comment_win].winbar:find("lua/example.lua:2%-4") ~= nil, "range is missing from the winbar")
-	local highlighted_matches = vim.api.nvim_win_call(original_win, vim.fn.getmatches)
-	assert_equal(#original_matches + 1, #highlighted_matches)
-	assert_true(highlighted_matches[#highlighted_matches].pattern:find("%%>1l") ~= nil)
-	assert_true(highlighted_matches[#highlighted_matches].pattern:find("%%<5l") ~= nil)
+	assert_true(vim.wo[comment_win].winbar:find("New comment", 1, true) ~= nil)
+	-- The lines get a sign and a coloured number, so a diff colour stays visible.
+	local marks = source_marks(original_buf)
+	assert_equal("1|2|3", extmark_rows(marks))
+	assert_equal("PostillaSourceNr", marks[1][4].number_hl_group)
+	assert_equal(#original_matches, #vim.api.nvim_win_call(original_win, vim.fn.getmatches))
 
 	local cancel_mapping = vim.fn.maparg("<Esc>", "n", false, true)
 	cancel_mapping.callback()
 	assert_equal(original_win, vim.api.nvim_get_current_win())
+	assert_equal(0, #source_marks(original_buf))
+
+	-- Without a number or sign column, the lines themselves are highlighted.
+	vim.wo[original_win].signcolumn = "no"
+	ui.open_comment_window({ file = "lua/example.lua", line = 2, end_line = 3, bufnr = original_buf }, function() end)
+	local highlighted_matches = vim.api.nvim_win_call(original_win, vim.fn.getmatches)
+	assert_equal(#original_matches + 1, #highlighted_matches)
+	assert_true(highlighted_matches[#highlighted_matches].pattern:find("%%<4l") ~= nil)
+	vim.fn.maparg("<Esc>", "n", false, true).callback()
 	assert_equal(#original_matches, #vim.api.nvim_win_call(original_win, vim.fn.getmatches))
+	vim.wo[original_win].signcolumn = "auto"
 end)
 
 test("supports the legacy floating comment editor layout", function()
@@ -791,9 +864,9 @@ test("renders the files panel with status, counts, and review state", function()
 		end,
 	})
 
-	assert_equal("✓ M a.lua  💬 2  +3 -1", lines[1])
-	assert_equal("● R renamed.lua", lines[2])
-	assert_equal("  D gone.lua  -4", lines[3])
+	assert_equal("✓ M a.lua  ◆ 2  +3 -1", lines[1])
+	assert_equal("▎ R renamed.lua", lines[2])
+	assert_equal("  D gone.lua          -4", lines[3])
 	assert_equal(files[3], line_files[3])
 	assert_true(#highlights > 0)
 	assert_equal("  No changed files", panel.render({})[1])
@@ -848,7 +921,7 @@ test("renders the files panel with a heading per group and folded groups", funct
 	})
 
 	assert_equal(
-		"▾ Implementation  1/2|✓ M main.go|● A util.go|▾ Tests  0/1|  M main_test.go|▸ Generated  0/1",
+		"▾ Implementation  1/2|✓ M main.go|▎ A util.go|▾ Tests  0/1|  M main_test.go|▸ Generated  0/1",
 		table.concat(lines, "|")
 	)
 	assert_equal("implementation", line_groups[1])
@@ -895,14 +968,14 @@ test("orders a diff review by group and skips collapsed groups", function()
 
 	vim.cmd("wincmd t")
 	local panel_lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-	assert_equal("▾ Implementation  0/2", panel_lines[1])
-	assert_equal("▾ Documentation  0/1", panel_lines[6])
-	assert_equal("▾ Generated  0/2", panel_lines[8])
+	assert_true(panel_lines[1]:find("^▾ Implementation%s+0/2$") ~= nil, panel_lines[1])
+	assert_true(panel_lines[6]:find("^▾ Documentation%s+0/1$") ~= nil, panel_lines[6])
+	assert_true(panel_lines[8]:find("^▾ Generated%s+0/2$") ~= nil, panel_lines[8])
 
 	vim.api.nvim_win_set_cursor(0, { 8, 0 })
 	vim.fn.maparg("<CR>", "n", false, true).callback()
 	assert_true(state.review.collapsed.generated)
-	assert_equal("▸ Generated  0/2", vim.api.nvim_buf_get_lines(0, 7, 8, false)[1])
+	assert_true(vim.api.nvim_buf_get_lines(0, 7, 8, false)[1]:find("^▸ Generated%s+0/2$") ~= nil)
 	assert_equal(8, vim.api.nvim_buf_line_count(0))
 	assert_true(view.is_open(), "folding a group should not open a file")
 
@@ -970,9 +1043,9 @@ test("draws plain-text symbols with the ascii icons preset", function()
 	postilla.setup({ icons = "default" })
 
 	assert_equal("v Implementation  1/2|x M main.go  # 1|* R new.go|> Generated  0/1", table.concat(lines, "|"))
-	assert_equal("# R1. Review this", label)
-	assert_equal("! R2. Changed", stale_label)
-	assert_equal("💬 R1. Review this", markers.format_virt_text("R1", "Review this"))
+	assert_equal("# R1  Review this", label)
+	assert_equal("! R2  Changed", stale_label)
+	assert_equal("◆ R1  Review this", markers.format_virt_text("R1", "Review this"))
 end)
 
 test("replaces single symbols and keeps columns aligned", function()
@@ -1099,10 +1172,13 @@ test("fits file lines to the panel width with counts on the right", function()
 	local lines, highlights = panel.render(files, { width = 40, current = "go.mod" })
 
 	assert_equal("  M mapper.go  …/mapper          +44 -34", lines[1])
-	assert_equal("● M go.mod                         +1 -1", lines[2])
-	assert_equal("  A a_very_long_file_name_for_tes…  +153", lines[3])
+	assert_equal("▎ M go.mod                        +1 -1", lines[2])
+	assert_equal("  A a_very_long_file_name_for…  +153", lines[3])
+	-- The counts form a column: every added count ends at the same place.
 	for _, line in ipairs(lines) do
-		assert_equal(40, vim.fn.strdisplaywidth(line))
+		assert_true(vim.fn.strdisplaywidth(line) <= 40, line)
+		local _, added_end = line:find("%+%d+")
+		assert_equal(36, vim.fn.strdisplaywidth(line:sub(1, added_end)))
 	end
 
 	local path_highlighted = false
@@ -1361,7 +1437,7 @@ test("toggles the files panel and gives its space to the diff", function()
 	vim.cmd("wincmd t")
 	assert_equal("postilla-panel", vim.bo.filetype)
 	assert_true(
-		vim.api.nvim_get_current_line():find("● M " .. state.review.current, 1, true) ~= nil,
+		vim.api.nvim_get_current_line():find("▎ M " .. state.review.current, 1, true) ~= nil,
 		"the panel cursor should be on the current file"
 	)
 	assert_true(not vim.wo.diff)
@@ -1491,7 +1567,15 @@ test("comments on removed, added, and unchanged lines in the unified layout", fu
 	)
 	assert_equal(3, #mirrored)
 	assert_equal(1, mirrored[1][2])
-	assert_equal("💬 R1. Do not remove this", mirrored[1][4].virt_text[1][1])
+	assert_true(chunks_text(mirrored[1][4].virt_lines[1]):find("◆ R1  line 2 · removed", 1, true) ~= nil)
+	assert_true(chunks_text(mirrored[1][4].virt_lines[2]):find("│ Do not remove this", 1, true) ~= nil)
+	assert_true(vim.wo.winbar:find("postilla", 1, true) ~= nil, "the winbar should be drawn by Postilla")
+	vim.g.statusline_winid = vim.api.nvim_get_current_win()
+	local winbar = view.winbar()
+	vim.g.statusline_winid = nil
+	assert_true(winbar:find("a.lua", 1, true) ~= nil, winbar)
+	assert_true(winbar:find("change 1/2", 1, true) ~= nil, winbar)
+	assert_true(winbar:find("◆ 3", 1, true) ~= nil, winbar)
 
 	postilla.delete("R1")
 	assert_equal(
@@ -2152,6 +2236,202 @@ test("jumps to an old-side comment inside the diff", function()
 	assert_equal("a.lua", blobs.info(vim.api.nvim_get_current_buf()).path)
 	assert_equal(2, vim.api.nvim_win_get_cursor(0)[1])
 	assert_equal("a.lua", state.review.current)
+
+	finish_review(root, state_root)
+end)
+
+test("cuts marker previews by screen cells without splitting characters", function()
+	local markers = require("postilla.markers")
+
+	local preview = markers.preview(string.rep("ä", 40), 30)
+	assert_equal("…", (preview:gsub("ä", "")), "the preview should hold whole characters and end with an ellipsis")
+	assert_equal(30, vim.fn.strdisplaywidth(preview))
+	assert_true(vim.fn.strdisplaywidth(markers.preview(string.rep("日本語", 6), 10)) <= 10)
+	assert_equal("Fix validation…", markers.preview("Fix validation.\nMore detail", 30))
+end)
+
+test("wraps and truncates text by screen cells", function()
+	local text = require("postilla.text")
+
+	assert_equal("a bb|ccc|dddd", table.concat(text.wrap("a bb ccc dddd", 6), "|"))
+	assert_equal("abcd|efgh|ij", table.concat(text.wrap("abcdefghij", 4), "|"))
+	assert_equal("abc…", text.truncate("abcdefgh", 4, "…"))
+	assert_equal("a...", text.truncate("abcdefgh", 4, "..."))
+	assert_equal("abc", text.truncate("abc", 4, "…"))
+end)
+
+test("draws comments in a box with a title, wrapped text, and a hint", function()
+	local markers = require("postilla.markers")
+	local lines = markers.card_lines({
+		id = "R2",
+		comment = "First paragraph that is long enough to wrap around\n\nSecond",
+		start_line = 4,
+		end_line = 7,
+		change_type = "+",
+		stale = true,
+	}, { max_lines = 2, width = 40 })
+
+	assert_equal(4, #lines)
+	assert_equal(" ╭─ ⚠ R2  lines 4-7 · added · stale ──╮", chunks_text(lines[1]))
+	assert_equal(" │ First paragraph that is long       │", chunks_text(lines[2]))
+	assert_equal(" │ enough to wrap around…             │", chunks_text(lines[3]))
+	assert_equal(" ╰─────────────── :PostillaDelete R2 ─╯", chunks_text(lines[4]))
+	assert_equal("PostillaCard|PostillaCardStaleBorder", table.concat(lines[1][2][2], "|"))
+	assert_equal("PostillaCard|PostillaCardBody", table.concat(lines[2][3][2], "|"))
+
+	-- The box spans the window, less a margin.
+	local wide = markers.card_lines({ id = "R3", comment = "Short", line = 1 }, { width = 120 })
+	for _, line in ipairs(wide) do
+		assert_equal(119, vim.fn.strdisplaywidth(chunks_text(line)))
+	end
+end)
+
+test("marks every line of a range comment with a sign", function()
+	local markers = require("postilla.markers")
+	local namespace = vim.api.nvim_create_namespace("postilla-range-sign-test")
+	local sign_namespace = vim.api.nvim_create_namespace("postilla-comment-ranges")
+	local bufnr = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "one", "two", "three", "four", "five" })
+	local comment = { id = "R1", bufnr = bufnr, line = 2, start_line = 2, end_line = 4, comment = "Range" }
+
+	comment.extmark_id = markers.place(comment, namespace)
+	local signs = vim.api.nvim_buf_get_extmarks(bufnr, sign_namespace, 0, -1, { details = true })
+	assert_equal("1|2|3", extmark_rows(signs))
+	assert_equal("PostillaMarker", signs[1][4].sign_hl_group)
+
+	markers.delete(comment, namespace)
+	assert_equal(0, #vim.api.nvim_buf_get_extmarks(bufnr, sign_namespace, 0, -1, {}))
+	vim.api.nvim_buf_delete(bufnr, { force = true })
+end)
+
+test("shows stale comments, finished groups, and the current file in the panel", function()
+	local panel = require("postilla.panel")
+	local lines, highlights, _, _, line_highlights = panel.render({
+		{ status = "M", path = "a.lua", group = "implementation", reviewed = true },
+		{ status = "A", path = "b.lua", group = "tests" },
+	}, {
+		grouped = true,
+		current = "b.lua",
+		comment_count = function(file)
+			return file.path == "a.lua" and 1 or 0
+		end,
+		stale_count = function(file)
+			return file.path == "a.lua" and 1 or 0
+		end,
+	})
+
+	assert_equal("▾ Implementation  ✓ 1/1|✓ M a.lua  ⚠ 1|▾ Tests  0/1|▎ A b.lua", table.concat(lines, "|"))
+	assert_equal("PostillaPanelCurrentLine", line_highlights[4])
+	local groups_by_text = {}
+	for _, highlight in ipairs(highlights) do
+		groups_by_text[lines[highlight[1] + 1]:sub(highlight[2] + 1, highlight[3])] = highlight[4]
+	end
+	assert_equal("PostillaPanelStale", groups_by_text["⚠ 1"])
+	assert_equal("PostillaPanelReviewed", groups_by_text["M"], "a reviewed file should be dimmed")
+	assert_equal("PostillaPanelAdded", groups_by_text["A"])
+end)
+
+test("pairs changed lines by how much text they share", function()
+	local unified = require("postilla.unified")
+	local rows = {
+		{ kind = "removed", text = "local x = compute(a)" },
+		{ kind = "removed", text = "print(debug)" },
+		{ kind = "added", text = "print(debug, extra)" },
+		{ kind = "added", text = "local x = compute(a, b)" },
+	}
+
+	local found = unified.pair_rows(rows, { 1, 2 }, { 3, 4 })
+	assert_equal(4, found[1][2], "the compute() lines belong together")
+	assert_equal(3, found[2][2], "the print() lines belong together")
+end)
+
+test("keeps every symbol plain text with the ascii preset", function()
+	local postilla = require("postilla")
+	local markers = require("postilla.markers")
+	local panel = require("postilla.panel")
+
+	postilla.setup({ icons = "ascii" })
+	local drawn = {}
+	local card = markers.card_lines({
+		id = "R1",
+		comment = "One two three four five six seven",
+		start_line = 1,
+		end_line = 3,
+		change_type = "-",
+		stale = true,
+	}, { max_lines = 1, width = 20 })
+	vim.list_extend(
+		card,
+		markers.card_lines({ id = "R2", comment = "Text", line = 2, change_type = "+" }, { max_lines = 2 })
+	)
+	for _, line in ipairs(card) do
+		table.insert(drawn, chunks_text(line))
+	end
+	table.insert(drawn, markers.format_virt_text("R3", string.rep("long comment ", 5)))
+	table.insert(drawn, panel.shorten_path("services/reporting/internal/service", 12))
+	local long_path = { status = "M", path = "a/very/long/path/name.lua", reviewed = true }
+	local panel_lines = panel.render({ long_path }, { width = 20 })
+	vim.list_extend(drawn, panel_lines)
+	postilla.setup({ icons = "default" })
+
+	for _, line in ipairs(drawn) do
+		assert_true(line:find("[\128-\255]") == nil, "not plain text: " .. line)
+	end
+
+	postilla.setup({ icons = "nerd" })
+	local nerd = require("postilla.icons").get()
+	postilla.setup({ icons = "default" })
+	for _, name in ipairs({ "comment", "stale", "reviewed", "branch", "lock" }) do
+		assert_equal(1, vim.fn.strdisplaywidth(nerd[name]))
+	end
+end)
+
+test("draws the split layout's winbars and leaves no window options behind", function()
+	local postilla = require("postilla")
+	local view = require("postilla.view")
+	local root = changed_repository("postilla-split-chrome")
+	local state_root = temporary_directory("postilla-split-chrome-state")
+	local working_path = vim.fs.joinpath(root, "a.lua")
+
+	postilla.setup({ state_dir = state_root })
+	vim.cmd.edit(working_path)
+	assert_true(postilla.diff())
+	local new_win = vim.api.nvim_get_current_win()
+	vim.cmd("wincmd h")
+	local old_win = vim.api.nvim_get_current_win()
+	vim.cmd("wincmd l")
+
+	assert_true(vim.wo.foldtext:find("postilla", 1, true) ~= nil)
+	assert_true(vim.wo.fillchars:find("diff:╱", 1, true) ~= nil)
+	assert_equal("0", vim.wo.foldcolumn)
+	assert_true(vim.wo.winhighlight:find("Folded:PostillaFold", 1, true) ~= nil)
+
+	local function winbar(winid)
+		vim.g.statusline_winid = winid
+		local drawn = view.winbar()
+		vim.g.statusline_winid = nil
+		return drawn
+	end
+	local new_bar = winbar(new_win)
+	assert_true(new_bar:find("Working tree", 1, true) ~= nil, new_bar)
+	assert_true(new_bar:find("a.lua", 1, true) ~= nil, new_bar)
+	assert_true(new_bar:find("change %d/2") ~= nil, new_bar)
+	local old_bar = winbar(old_win)
+	assert_true(old_bar:find("HEAD", 1, true) ~= nil, old_bar)
+	assert_true(old_bar:find("read-only", 1, true) ~= nil, old_bar)
+	assert_true(old_bar:find("a.lua", 1, true) == nil, "the old side repeats the path only for renames")
+
+	-- Edits to the working file count again for "change n/m".
+	vim.api.nvim_buf_set_lines(0, 0, 0, false, { "-- a new first line" })
+	assert_true(winbar(new_win):find("change %d/3") ~= nil or winbar(new_win):find("3 changes", 1, true) ~= nil)
+	vim.cmd("silent! undo")
+
+	postilla.diff_close()
+	assert_equal(working_path, vim.api.nvim_buf_get_name(0))
+	assert_equal("", vim.wo.winbar)
+	assert_equal(vim.go.foldtext, vim.wo.foldtext)
+	assert_equal(vim.go.fillchars, vim.wo.fillchars)
+	assert_equal(vim.go.foldcolumn, vim.wo.foldcolumn)
 
 	finish_review(root, state_root)
 end)

@@ -1,9 +1,11 @@
 local blobs = require("postilla.blobs")
+local highlights = require("postilla.highlights")
 local hunks = require("postilla.hunks")
 local panel = require("postilla.panel")
 local review_model = require("postilla.review")
 local icons = require("postilla.icons")
 local session = require("postilla.session")
+local text = require("postilla.text")
 local ui = require("postilla.ui")
 local unified = require("postilla.unified")
 
@@ -12,12 +14,13 @@ local M = {}
 local namespace = vim.api.nvim_create_namespace("postilla-panel")
 local view
 
+-- The winbars are drawn by M.winbar() on every redraw, so they follow the
+-- cursor (the change it is in) and the comment count without autocommands.
+local WINBAR = "%!v:lua.require'postilla.view'.winbar()"
+local FOLDTEXT = "v:lua.require'postilla.unified'.foldtext()"
+
 local function set_local(winid, name, value)
 	vim.api.nvim_set_option_value(name, value, { win = winid, scope = "local" })
-end
-
-local function winbar_text(text)
-	return " " .. vim.fn.escape(text, "%") .. " "
 end
 
 local function short_sha(sha)
@@ -33,60 +36,50 @@ local WINDOW_HIGHLIGHTS = {
 		"DiffChange:PostillaDiffRemoved",
 		"DiffText:PostillaDiffRemovedText",
 		"DiffDelete:PostillaDiffFiller",
+		"Folded:PostillaFold",
 	}, ","),
 	new = table.concat({
 		"DiffAdd:PostillaDiffAdded",
 		"DiffChange:PostillaDiffAdded",
 		"DiffText:PostillaDiffAddedText",
 		"DiffDelete:PostillaDiffFiller",
+		"Folded:PostillaFold",
 	}, ","),
 }
 
-local function blend(from, to, amount)
-	local function channel(shift)
-		local low = bit.band(bit.rshift(from, shift), 0xff)
-		local high = bit.band(bit.rshift(to, shift), 0xff)
-		return math.floor(low + (high - low) * amount + 0.5)
+--- The user's global 'fillchars' with some items replaced. items is a list
+--- of { name, character }.
+local function with_fillchars(items)
+	local replaced = {}
+	for _, item in ipairs(items) do
+		replaced[item[1]] = true
 	end
-	return bit.bor(bit.lshift(channel(16), 16), bit.lshift(channel(8), 8), channel(0))
-end
 
--- Derive the diff colours from the colorscheme's own DiffAdd and DiffDelete
--- backgrounds. Only the background is used, so syntax colours stay readable.
-local function define_diff_highlights()
-	local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
-
-	for name, source in pairs({ PostillaDiffAdded = "DiffAdd", PostillaDiffRemoved = "DiffDelete" }) do
-		local background = vim.api.nvim_get_hl(0, { name = source, link = false }).bg
-
-		if background then
-			vim.api.nvim_set_hl(0, name, { bg = background, default = true })
-			vim.api.nvim_set_hl(0, name .. "Text", {
-				bg = normal.fg and blend(background, normal.fg, 0.25) or background,
-				default = true,
-			})
-			-- Line numbers of changed lines: the normal text colour on the line's
-			-- tint. The dim line-number colour is unreadable on a tinted background.
-			vim.api.nvim_set_hl(0, name .. "Nr", { fg = normal.fg, bg = background, default = true })
-		else
-			vim.api.nvim_set_hl(0, name, { link = source, default = true })
-			vim.api.nvim_set_hl(0, name .. "Text", { link = "DiffText", default = true })
-			vim.api.nvim_set_hl(0, name .. "Nr", { link = source, default = true })
+	local result = {}
+	for entry in vim.go.fillchars:gmatch("[^,]+") do
+		local name = entry:match("^(%w+):")
+		if not (name and replaced[name]) then
+			table.insert(result, entry)
 		end
 	end
-
-	vim.api.nvim_set_hl(0, "PostillaDiffCursorNr", { link = "CursorLineNr", default = true })
-	vim.api.nvim_set_hl(0, "PostillaDiffFiller", { link = "NonText", default = true })
+	for _, item in ipairs(items) do
+		table.insert(result, item[1] .. ":" .. item[2])
+	end
+	return table.concat(result, ",")
 end
 
--- Window options of the unified layout. The split layout puts the user's own
--- values back.
+-- The character that fills the lines one side of a split diff lacks. A fill
+-- character must be one cell wide, which depends on 'ambiwidth' for some.
+local function filler_char()
+	local filler = icons.get().filler
+	return text.width(filler) == 1 and filler or "-"
+end
+
 -- Window options of the unified layout: a plain diff like a pull-request
 -- page, without the user's whitespace markers, and with folds that only say
 -- how many unchanged lines they hide. The split layout puts the user's own
 -- values back.
 local function unified_options()
-	local fillchars = vim.o.fillchars:gsub("fold:[^,]*,?", ""):gsub(",$", "")
 	return {
 		number = false,
 		relativenumber = false,
@@ -94,11 +87,23 @@ local function unified_options()
 		foldcolumn = "0",
 		foldmethod = "manual",
 		foldenable = true,
-		foldtext = "v:lua.require'postilla.unified'.foldtext()",
-		fillchars = (fillchars ~= "" and fillchars .. "," or "") .. "fold: ",
+		foldtext = FOLDTEXT,
+		fillchars = with_fillchars({ { "fold", " " } }),
+		winhighlight = "Folded:PostillaFold",
 		list = false,
 		scrollbind = false,
 		cursorbind = false,
+	}
+end
+
+-- Window options of the two code windows of the split layout, on top of what
+-- diff mode sets: no fold column, folds that say how many unchanged lines
+-- they hide, and hatched filler lines.
+local function split_options()
+	return {
+		foldcolumn = "0",
+		foldtext = FOLDTEXT,
+		fillchars = with_fillchars({ { "diff", filler_char() }, { "fold", " " } }),
 	}
 end
 
@@ -151,7 +156,8 @@ local function diff_off(winid)
 	end
 	set_local(winid, "winbar", "")
 	set_local(winid, "winhighlight", "")
-	reset_to_global(winid, { foldenable = true })
+	-- :diffoff only restores 'foldcolumn' when it still has the diff value.
+	reset_to_global(winid, { foldenable = true, foldtext = true, fillchars = true, foldcolumn = true })
 end
 
 local function create_panel_buffer()
@@ -434,7 +440,7 @@ function M.refresh_comments()
 
 	local bufnr = vim.api.nvim_win_get_buf(view.new_win)
 	if unified.info(bufnr) then
-		unified.draw_comments(bufnr, view.handlers.file_comments(view.file))
+		unified.draw_comments(bufnr, view.handlers.file_comments(view.file), view.marker)
 	end
 end
 
@@ -460,6 +466,206 @@ function M.group_under_cursor()
 	return view.line_groups[vim.api.nvim_win_get_cursor(view.panel_win)[1]]
 end
 
+-- Winbar items. Text from the review is escaped, so a "%" in a path or a
+-- revision name is not read as a winbar item.
+local function escape(value)
+	return (tostring(value):gsub("%%", "%%%%"))
+end
+
+local function dim(value)
+	return "%#PostillaPanelDim#" .. escape(value) .. "%*"
+end
+
+-- The file name, after its directory dimmed.
+local function path_label(path)
+	local name = vim.fs.basename(path)
+	local directory = vim.fs.dirname(path)
+	if directory == "." or directory == "" then
+		return escape(name)
+	end
+	return dim(directory .. "/") .. escape(name)
+end
+
+local function progress_bar(done, total, width)
+	local symbols = icons.get()
+	local filled = total > 0 and math.floor(done / total * width + 0.5) or 0
+	return "%#PostillaProgressDone#"
+		.. escape(string.rep(symbols.progress_done, filled))
+		.. "%#PostillaProgressTodo#"
+		.. escape(string.rep(symbols.progress_todo, width - filled))
+		.. "%*"
+end
+
+-- The first line of every change on one side, for "change 2/5". The split
+-- layout compares the two buffers again only after the working file changed.
+local function change_starts(side)
+	if view.layout == "unified" then
+		return unified.change_starts(vim.api.nvim_win_get_buf(view.new_win))
+	end
+
+	local new_buf = vim.api.nvim_win_get_buf(view.new_win)
+	local tick = vim.api.nvim_buf_get_changedtick(new_buf)
+	local cache = view.change_cache
+	if not cache or cache.bufnr ~= new_buf or cache.tick ~= tick then
+		local old_lines = view.has_old
+				and vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(view.old_win), 0, -1, false)
+			or {}
+		local new_lines = view.has_new and vim.api.nvim_buf_get_lines(new_buf, 0, -1, false) or {}
+		cache = { bufnr = new_buf, tick = tick, hunks = hunks.compute(old_lines, new_lines) }
+		view.change_cache = cache
+	end
+
+	local starts = {}
+	for _, hunk in ipairs(cache.hunks) do
+		local start, count = hunk[1], hunk[2]
+		if side == "new" then
+			start, count = hunk[3], hunk[4]
+		end
+		-- A change without lines on this side is shown below its start line,
+		-- which is 0 at the top of the file.
+		table.insert(starts, count > 0 and start or math.max(start, 1))
+	end
+	return starts
+end
+
+local function change_label(winid, side)
+	local starts = change_starts(side)
+	if #starts == 0 then
+		return nil
+	end
+	local line = vim.api.nvim_win_get_cursor(winid)[1]
+	local index = 0
+	for position, start in ipairs(starts) do
+		if start <= line then
+			index = position
+		end
+	end
+	if index == 0 then
+		return string.format("%d %s", #starts, #starts == 1 and "change" or "changes")
+	end
+	return string.format("change %d/%d", index, #starts)
+end
+
+-- The right side of a code window's winbar: the change the cursor is in and
+-- the file's comments.
+local function file_status(winid, side)
+	local items = {}
+	local change = change_label(winid, side)
+	if change then
+		table.insert(items, dim(change))
+	end
+
+	local count = view.handlers.comment_count(view.file)
+	if count > 0 then
+		local symbols = icons.get()
+		local stale = view.handlers.stale_count and view.handlers.stale_count(view.file) or 0
+		local group = stale > 0 and "PostillaPanelStale" or "PostillaPanelComments"
+		local symbol = stale > 0 and symbols.stale or symbols.comment
+		table.insert(items, "%#" .. group .. "#" .. escape(symbol .. " " .. count) .. "%*")
+	end
+	return table.concat(items, "   ")
+end
+
+local function panel_winbar(winid)
+	local review = view.review
+	local symbols = icons.get()
+	local reviewed = review_model.reviewed_count(review)
+	local total = #review.files
+	local base = (symbols.branch ~= "" and (symbols.branch .. " ") or "") .. review.base_ref
+	local sha = short_sha(review.base)
+	local count = string.format("%d/%d", reviewed, total)
+
+	-- The progress bar only shows when the panel has room for it.
+	local room = vim.api.nvim_win_get_width(winid) - text.width(base) - #sha - #count - 6
+	local bar_width = math.min(room, 10)
+	local bar = bar_width >= 4 and (progress_bar(reviewed, total, bar_width) .. " ") or ""
+	return " " .. escape(base) .. " " .. dim(sha) .. "%<%=" .. bar .. count .. " "
+end
+
+local function old_winbar()
+	local file = view.file
+	if file.binary then
+		return " " .. dim("binary file")
+	end
+	if not view.has_old then
+		return " " .. dim("new file")
+	end
+
+	local review = view.review
+	local symbols = icons.get()
+	local parts = { " %#PostillaPanelRemoved#-%* ", escape(review.base_ref), " ", dim(short_sha(review.base)) }
+	-- The path is the same as on the right, unless the file was renamed or
+	-- deleted. A narrow window shortens it from the left ("%<").
+	local old_path = review_model.old_path(file)
+	if not view.has_new or old_path ~= review_model.new_path(file) then
+		table.insert(parts, "  %<" .. path_label(old_path))
+	end
+	local lock = symbols.lock ~= "" and (symbols.lock .. " ") or ""
+	table.insert(parts, "%=  " .. dim(lock .. "read-only") .. " ")
+	return table.concat(parts)
+end
+
+local function new_winbar(winid)
+	local file = view.file
+	if file.binary then
+		return " " .. dim("binary file")
+	end
+	if not view.has_new then
+		return " " .. dim("deleted file")
+	end
+	return " %#PostillaPanelAdded#+%* Working tree  %<"
+		.. path_label(review_model.new_path(file))
+		.. "%=  "
+		.. file_status(winid, "new")
+		.. " "
+end
+
+local function unified_winbar(winid)
+	local file = view.file
+	if file.binary then
+		return " " .. dim("binary file")
+	end
+
+	local review = view.review
+	local symbols = icons.get()
+	local label = path_label(file.path)
+	if file.old_path and file.old_path ~= file.path then
+		label = path_label(file.old_path) .. " " .. escape(symbols.arrow) .. " " .. label
+	end
+	local status = file_status(winid, "new")
+	return " %<"
+		.. label
+		.. "%=  "
+		.. dim(string.format("%s %s %s working tree", review.base_ref, short_sha(review.base), symbols.arrow))
+		.. (status ~= "" and ("   " .. status) or "")
+		.. " "
+end
+
+--- Draw the winbar of a review window. Called by 'winbar' for the window
+--- being drawn.
+function M.winbar()
+	local ok, result = pcall(function()
+		local winid = vim.g.statusline_winid
+		if not view or not winid then
+			return ""
+		end
+		if winid == view.panel_win then
+			return panel_winbar(winid)
+		end
+		if not view.file then
+			return ""
+		end
+		if winid == view.new_win then
+			return view.layout == "unified" and unified_winbar(winid) or new_winbar(winid)
+		end
+		if winid == view.old_win then
+			return old_winbar()
+		end
+		return ""
+	end)
+	return ok and result or ""
+end
+
 --- Redraw the files panel. With follow set, the panel cursor moves to the
 --- current file.
 function M.refresh_panel(options)
@@ -469,12 +675,13 @@ function M.refresh_panel(options)
 
 	local review = view.review
 	local info = vim.fn.getwininfo(view.panel_win)[1]
-	local lines, highlights, line_files, line_groups = panel.render(review_model.listed_files(review), {
+	local lines, marks, line_files, line_groups, line_highlights = panel.render(review_model.listed_files(review), {
 		width = vim.api.nvim_win_get_width(view.panel_win) - (info and info.textoff or 0),
 		current = review.current,
 		grouped = review.group_files,
 		collapsed = review.collapsed,
 		comment_count = view.handlers.comment_count,
+		stale_count = view.handlers.stale_count,
 		empty_text = #review.files > 0 and "  Every file is reviewed" or nil,
 	})
 
@@ -483,11 +690,24 @@ function M.refresh_panel(options)
 	vim.bo[view.panel_buf].modifiable = false
 
 	vim.api.nvim_buf_clear_namespace(view.panel_buf, namespace, 0, -1)
-	for _, highlight in ipairs(highlights) do
-		vim.api.nvim_buf_set_extmark(view.panel_buf, namespace, highlight[1], highlight[2], {
-			end_col = highlight[3],
-			hl_group = highlight[4],
+	for _, mark in ipairs(marks) do
+		vim.api.nvim_buf_set_extmark(view.panel_buf, namespace, mark[1], mark[2], {
+			end_col = mark[3],
+			hl_group = mark[4],
 		})
+	end
+	for line, group in pairs(line_highlights) do
+		vim.api.nvim_buf_set_extmark(view.panel_buf, namespace, line - 1, 0, { line_hl_group = group })
+	end
+	-- A blank virtual line above every group heading but the first separates
+	-- the groups, without a buffer line that would not map to a file.
+	for line in pairs(line_groups) do
+		if line > 1 then
+			vim.api.nvim_buf_set_extmark(view.panel_buf, namespace, line - 1, 0, {
+				virt_lines = { { { "" } } },
+				virt_lines_above = true,
+			})
+		end
 	end
 	view.line_files = line_files
 	view.line_groups = line_groups
@@ -496,24 +716,11 @@ function M.refresh_panel(options)
 	local help_keys = M.panel_keys(PANEL_ACTIONS[#PANEL_ACTIONS], view.panel_keys)
 	if help_keys[1] then
 		vim.api.nvim_buf_set_extmark(view.panel_buf, namespace, #lines - 1, 0, {
-			virt_lines = { { { "" } }, { { string.format("  %s help", help_keys[1]), "PostillaPanelReviewed" } } },
+			virt_lines = { { { "" } }, { { string.format("  %s help", help_keys[1]), "PostillaPanelDim" } } },
 		})
 	end
 
-	set_local(
-		view.panel_win,
-		"winbar",
-		winbar_text(
-			string.format(
-				"%s %s %s %d/%d reviewed",
-				review.base_ref,
-				short_sha(review.base),
-				icons.get().separator,
-				review_model.reviewed_count(review),
-				#review.files
-			)
-		)
-	)
+	set_local(view.panel_win, "winbar", WINBAR)
 
 	if options and options.follow then
 		for line, file in pairs(line_files) do
@@ -586,23 +793,24 @@ end
 --- working file side by side. Focuses the existing tab when it is open.
 --- options.panel_width sets the panel width, options.panel_hidden starts
 --- with the panel hidden, options.panel_keys replaces the panel's keys,
---- options.layout is "split" or "unified", and options.fold_unchanged = false
---- shows whole files instead of folding unchanged lines.
+--- options.layout is "split" or "unified", options.fold_unchanged = false
+--- shows whole files instead of folding unchanged lines, and options.marker
+--- is the marker option the unified layout draws comments with.
 ---
 --- handlers: open_file(file), toggle_reviewed(file), refresh(),
 --- toggle_hide_reviewed(), toggle_group(group), close(), comment_count(file),
---- file_comments(file), buffers_changed(bufnrs).
+--- stale_count(file), file_comments(file), buffers_changed(bufnrs).
 function M.open(review, handlers, options)
+	options = options or {}
 	if M.is_open() then
 		view.review = review
 		view.handlers = handlers
+		view.marker = options.marker or view.marker
 		vim.api.nvim_set_current_tabpage(view.tab)
 		return
 	end
 
-	options = options or {}
-	panel.define_highlights()
-	define_diff_highlights()
+	highlights.setup()
 
 	local origin_tab = vim.api.nvim_get_current_tabpage()
 	vim.cmd.tabnew()
@@ -622,6 +830,7 @@ function M.open(review, handlers, options)
 		panel_buf = nil,
 		layout = options.layout == "unified" and "unified" or "split",
 		fold_unchanged = options.fold_unchanged ~= false,
+		marker = options.marker,
 		old_win = nil,
 		new_win = new_win,
 		stale = false,
@@ -635,22 +844,21 @@ function M.open(review, handlers, options)
 		open_panel()
 	end
 
-	-- The right-aligned counts depend on the panel width.
+	-- The right-aligned counts depend on the panel width, and the comment
+	-- cards of the unified layout wrap to the window width.
 	vim.api.nvim_create_autocmd("WinResized", {
 		group = augroup,
 		callback = function()
-			if view and view.panel_win and vim.tbl_contains(vim.v.event.windows or {}, view.panel_win) then
+			if not view then
+				return
+			end
+			local resized = vim.v.event.windows or {}
+			if view.panel_win and vim.tbl_contains(resized, view.panel_win) then
 				M.refresh_panel()
 			end
-		end,
-	})
-
-	-- A colorscheme change clears the highlight groups.
-	vim.api.nvim_create_autocmd("ColorScheme", {
-		group = augroup,
-		callback = function()
-			panel.define_highlights()
-			define_diff_highlights()
+			if view.layout == "unified" and vim.tbl_contains(resized, view.new_win) then
+				M.refresh_comments()
+			end
 		end,
 	})
 
@@ -889,10 +1097,6 @@ end
 
 local function show_unified(file, options)
 	local review = view.review
-	local path_label = file.path
-	if file.old_path and file.old_path ~= file.path then
-		path_label = string.format("%s %s %s", file.old_path, icons.get().arrow, file.path)
-	end
 	local bufnr
 
 	if file.binary then
@@ -921,17 +1125,8 @@ local function show_unified(file, options)
 		end
 	end)
 
-	local title = file.binary and "binary file"
-		or string.format(
-			"%s %s %s working tree %s %s",
-			review.base_ref,
-			short_sha(review.base),
-			icons.get().arrow,
-			icons.get().separator,
-			path_label
-		)
-	set_local(view.new_win, "winbar", winbar_text(title))
-	unified.draw_comments(bufnr, view.handlers.file_comments(file))
+	set_local(view.new_win, "winbar", WINBAR)
+	unified.draw_comments(bufnr, view.handlers.file_comments(file), view.marker)
 
 	local line = options.line and unified.find_line(bufnr, options.focus or "new", options.line)
 	place_cursor(view.new_win, line or unified.first_change(bufnr) or 1)
@@ -986,27 +1181,19 @@ function M.show_file(file, options)
 		if not view.fold_unchanged then
 			set_local(winid, "foldenable", false)
 		end
+		for name, value in pairs(split_options()) do
+			set_local(winid, name, value)
+		end
+		set_local(winid, "winbar", WINBAR)
 	end
-
-	local old_title = file.binary and "binary file"
-		or (has_old and string.format(
-			"%s %s %s %s",
-			review.base_ref,
-			short_sha(review.base),
-			icons.get().separator,
-			old_path
-		))
-		or "new file"
-	local new_title = file.binary and "binary file"
-		or (has_new and string.format("Working tree %s %s", icons.get().separator, new_path))
-		or "deleted file"
-	set_local(view.old_win, "winbar", winbar_text(old_title))
-	set_local(view.new_win, "winbar", winbar_text(new_title))
 	set_local(view.old_win, "winhighlight", WINDOW_HIGHLIGHTS.old)
 	set_local(view.new_win, "winhighlight", WINDOW_HIGHLIGHTS.new)
 
 	review.current = file.path
 	view.file = file
+	view.has_old = has_old
+	view.has_new = has_new
+	view.change_cache = nil
 
 	local focus = options.focus or (has_new and "new" or "old")
 	local line = options.line

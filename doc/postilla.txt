@@ -9,17 +9,20 @@ CONTENTS                                          *postilla-contents*
   4. Commands...............................|postilla-commands|
   5. Workflow...............................|postilla-workflow|
   6. Diff review............................|postilla-diff|
-  7. Healthcheck............................|postilla-health|
-  8. Migration..............................|postilla-migration|
+  7. Highlights.............................|postilla-highlights|
+  8. Healthcheck............................|postilla-health|
+  9. Migration..............................|postilla-migration|
 
 ==============================================================================
 OVERVIEW                                          *postilla-overview*
 
 postilla.nvim helps you leave local inline review comments while reviewing
 changes made by coding agents. Comments are stored outside source files and are
-shown with virtual text markers such as:
+shown in a box below the lines they are about, such as:
 >
-  💬 R1. Consider extracting this...
+  ╭─ ◆ R1  line 12 ──────────────────────────────╮
+  │ Consider extracting this helper.             │
+  ╰─────────────────────────── :PostillaEdit R1 ─╯
 <
 When the review is done, postilla.nvim builds RevDiff-compatible annotations,
 copies them to the system clipboard, and saves a backup below:
@@ -80,6 +83,7 @@ Default configuration:
     state_dir = nil,
     marker = {
       style = "virtual_line",
+      max_lines = 5,
     },
     comment_window = {
       layout = "bottom",
@@ -140,12 +144,18 @@ layout_keymap~
 
 						*postilla-icons*
 icons~
-    The symbols Postilla draws. "default" uses emoji and Unicode symbols,
-    "ascii" uses plain text. A table replaces single symbols: >
+    The symbols Postilla draws. "default" uses Unicode symbols, "nerd" uses
+    Nerd Font glyphs, and "ascii" uses plain text. A table replaces single
+    symbols: >
       icons = { comment = "#", reviewed = "x" }
 <    The symbols are comment, stale, current, reviewed, expanded, collapsed,
-    arrow, separator, connector, and fold. The table may set
-    preset = "ascii" to start from the plain-text set. filetype = false
+    arrow, separator, fold, ellipsis, bar (the sign of commented lines), box
+    (a list of six symbols for a comment box: top left, horizontal, top
+    right, vertical, bottom right, and bottom left), filler (lines missing
+    on one side of the split diff), progress_done and
+    progress_todo (the review progress bar), branch, and lock. The table may
+    set preset = "ascii" or preset = "nerd" to start from that set.
+    filetype = false
     hides the file-type icons that the files panel takes from mini.icons or
     nvim-web-devicons when one of them is installed; the "ascii" preset hides
     them too.
@@ -156,8 +166,12 @@ state_dir~
 
 						*postilla-marker*
 marker~
-    Configures saved comment markers. style accepts "virtual_line" (the
-    default) or "eol".
+    Configures saved comment markers. style "virtual_line" (the default)
+    shows a comment in a box below the lines it is about, with the comment
+    id and line numbers in its top border; "eol" shows a short label at the
+    end of the last line. max_lines (default 5) is how many lines of wrapped
+    comment text a box shows; a longer comment ends with an ellipsis. A sign
+    marks every commented line.
 
 						*postilla-comment_window*
 comment_window~
@@ -323,7 +337,9 @@ request. Commits that landed on the other branch afterwards are not shown. The
 base is fixed when the review starts, so the old version stays the same while
 the review is open. Uncommitted changes in the working tree are included.
 When the checkout no longer contains the base, for example after switching
-branches or a rebase, the review starts again from the same revision name.
+branches, the review starts again from the same revision name. A review
+against a revision other than HEAD also starts again when HEAD forks from it
+at another commit, for example after a rebase onto a newer main.
 
 Comments work in both diff windows. Where the comment lands depends on the
 line:
@@ -437,20 +453,67 @@ Lines that exist only in the old version are coloured as removed, and lines
 that exist only in the working file as added. The colours come from the
 colorscheme's DiffDelete and DiffAdd groups. Override them with the
 PostillaDiffRemoved, PostillaDiffRemovedText, PostillaDiffAdded,
-PostillaDiffAddedText, and PostillaDiffFiller highlight groups.
+PostillaDiffAddedText, and PostillaDiffFiller highlight groups. Folded
+unchanged lines use PostillaFold.
+
+The winbars show the revision the review compares against, the change the
+cursor is in ("change 2/5"), and the comments of the file. The files panel's
+winbar shows the review's progress.
 
 In the unified layout, line numbers of changed lines use the normal text
 colour on the line's tint (PostillaDiffAddedNr, PostillaDiffRemovedNr), and
 the number of the cursor's line uses |hl-CursorLineNr| (PostillaDiffCursorNr),
 as in the number column of a normal buffer.
 
-Markers use the "eol" style in buffers shown in the diff, whatever
+Markers use the "eol" style in buffers shown in the split diff, whatever
 |postilla-marker| says, because a virtual line would push the two sides out of
-alignment.
+alignment. The unified layout is a single window, so it shows boxes.
 
 Jumping to a comment on a deleted line with :PostillaNext, :PostillaPrev, or
 :PostillaPreview reopens the diff review on that file. The review and its
 reviewed marks are saved with the session and restored by :PostillaStart.
+
+==============================================================================
+HIGHLIGHTS                                        *postilla-highlights*
+
+Postilla takes its colours from the colorscheme. Some are mixed from it,
+which needs 'termguicolors'; without it the groups link to standard groups.
+Every group is defined as a default, so a colorscheme or |nvim_set_hl()|
+overrides it.
+
+Files panel~
+  PostillaPanelCurrentLine    the current file's row
+  PostillaPanelDim            directories, reviewed files, other details
+  PostillaPanelStale          comment counts of files with stale comments
+  PostillaPanelAdded          added line counts and status
+  PostillaPanelRemoved        removed line counts and status
+  PostillaPanelChanged        renamed status
+  PostillaPanelCurrent        the current file's name and symbol
+  PostillaPanelGroup          group headings
+  PostillaPanelComments       comment counts
+  PostillaProgressDone        the done part of the progress bar
+  PostillaProgressTodo        the rest of the progress bar
+
+Comments~
+  PostillaCard                background of a comment box
+  PostillaCardBorder          the border of a box
+  PostillaCardId              the comment id
+  PostillaCardMeta            line numbers and hints
+  PostillaCardBody            the comment text
+  PostillaCardStaleBorder     the border of a stale comment's box
+  PostillaCardStaleId         the id of a stale comment
+  PostillaMarker              end-of-line markers and range signs
+  PostillaMarkerStale         the same for stale comments
+  PostillaMarkerText          the preview of an end-of-line marker
+  PostillaKey                 key hints of the comment window
+  PostillaSourceNr            numbers of the lines being commented
+
+Diff~
+  PostillaDiffAdded           added lines; also ...Text, ...Nr, ...Sign
+  PostillaDiffRemoved         removed lines; also ...Text, ...Nr, ...Sign
+  PostillaDiffCursorNr        the cursor's line number in the unified layout
+  PostillaDiffFiller          lines missing on one side of the split diff
+  PostillaFold                folded unchanged lines
 
 ==============================================================================
 HEALTHCHECK                                       *postilla-health*

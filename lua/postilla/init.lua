@@ -32,6 +32,7 @@ local config = {
 	icons = "default",
 	marker = {
 		style = "virtual_line",
+		max_lines = 5,
 	},
 	comment_window = {
 		layout = "bottom",
@@ -180,6 +181,7 @@ local function reset_state()
 		if vim.api.nvim_buf_is_valid(bufnr) then
 			vim.api.nvim_buf_clear_namespace(bufnr, state.namespace, 0, -1)
 			vim.api.nvim_buf_clear_namespace(bufnr, state.anchor_namespace, 0, -1)
+			markers.clear(bufnr)
 		end
 	end
 
@@ -378,6 +380,7 @@ local function open_review_file(file, options)
 		panel_hidden = state.review.panel_hidden,
 		layout = state.review.layout or config.diff.layout,
 		fold_unchanged = config.diff.fold_unchanged,
+		marker = config.marker,
 	})
 	local shown = view.show_file(file, options)
 	save_session()
@@ -439,6 +442,15 @@ review_handlers = {
 	comment_count = function(file)
 		return review_model.comment_count(file, state.comments)
 	end,
+	stale_count = function(file)
+		local count = 0
+		for _, comment in ipairs(review_model.file_comments(file, state.comments)) do
+			if comment.stale then
+				count = count + 1
+			end
+		end
+		return count
+	end,
 	file_comments = function(file)
 		return review_model.file_comments(file, state.comments)
 	end,
@@ -458,6 +470,23 @@ function M.setup(opts)
 	end
 	storage.setup({ state_dir = config.state_dir })
 	icons.setup(config.icons)
+
+	-- Comment boxes span the window, so draw them again when it is resized.
+	vim.api.nvim_create_autocmd("WinResized", {
+		group = vim.api.nvim_create_augroup("postilla-markers", { clear = true }),
+		callback = function()
+			if not state.active or config.marker.style ~= "virtual_line" then
+				return
+			end
+			local bufnrs = {}
+			for _, winid in ipairs(vim.v.event.windows or {}) do
+				if vim.api.nvim_win_is_valid(winid) then
+					table.insert(bufnrs, vim.api.nvim_win_get_buf(winid))
+				end
+			end
+			refresh_buffer_markers(bufnrs)
+		end,
+	})
 
 	if config.keymap then
 		vim.keymap.set("n", config.keymap, M.comment, { desc = "Add Postilla comment" })

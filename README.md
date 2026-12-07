@@ -65,12 +65,19 @@ Write your comment in the bottom split:
 - `<C-s>` saves the comment and returns to the source file.
 - `<Esc>` in Normal mode cancels it.
 
-Repeat this for every line you want to review. Saved comments look like this:
+Repeat this for every line you want to review. A saved comment shows in a
+box below the lines it is about, and a bar in the sign column marks every
+commented line:
 
 ```text
-💬 R1. Consider extracting this helper...
-💬 R2 [80-84]. This section is too long...
+╭─ ◆ R2  lines 80-84 · added ────────────────────╮
+│ This section is too long; split the parsing    │
+│ from the validation.                           │
+╰───────────────────────────── :PostillaEdit R2 ─╯
 ```
+
+In the split diff, comments sit at the end of the line instead, so the two
+sides stay aligned.
 
 Use `]r` and `[r` to move between comments with the example configuration.
 Preview the complete feedback without ending the session:
@@ -117,8 +124,10 @@ revision. Commits that landed on `main` afterwards are not shown. Uncommitted
 changes in the working tree are included.
 
 The starting commit stays fixed while you review, even if you commit on top.
-If you switch to a branch that doesn't contain it, or rebase, Postilla starts
-the review again from the same revision name, such as `HEAD` or `main`.
+If you switch to a branch that doesn't contain it, Postilla starts the review
+again from the same revision name, such as `HEAD` or `main`. A review against
+`main` also starts again when your branch forks from it at another commit, for
+example after a rebase onto a newer `main`.
 
 In the files panel:
 
@@ -179,7 +188,8 @@ The diff has two layouts. Switch with `:PostillaLayout`, or pick one with
 Both layouts show the whole file with unchanged regions folded. Set
 `diff.fold_unchanged = false` to see every file fully expanded instead.
 Comments work the same way in both layouts, and switching keeps you on the same
-line.
+line. The bar above the code shows the revision you compare against, the
+change the cursor is in (`change 2/5`), and the file's comments.
 
 `gf` opens the file in the tab you came from and leaves the review open. Run
 `:PostillaDiff` from there to go back: the review shows the line you are on,
@@ -265,6 +275,7 @@ require("postilla").setup({
   state_dir = nil,
   marker = {
     style = "virtual_line",
+    max_lines = 5,
   },
   comment_window = {
     layout = "bottom",
@@ -294,7 +305,10 @@ require("postilla").setup({
 - `icons`: `"default"`, `"ascii"`, or a table of symbols to replace. See
   [Icons](#icons).
 - `state_dir`: custom directory for Postilla state.
-- `marker.style`: use `"virtual_line"` or `"eol"`.
+- `marker.style`: `"virtual_line"` shows a comment in a box below the lines
+  it is about, `"eol"` as a short label at the end of the last one.
+- `marker.max_lines`: how many lines of wrapped comment text a box shows.
+  A longer comment ends with an ellipsis.
 - `comment_window.layout`: use `"bottom"` or `"float"`.
 - `comment_window.height`: height of the bottom split or float.
 - `comment_window.width`: width of the float.
@@ -309,11 +323,17 @@ require("postilla").setup({
 
 ### Icons
 
-Postilla draws a few symbols, such as `💬` for a comment and `✓` for a
+Postilla draws a few symbols, such as `◆` for a comment and `✓` for a
 reviewed file. If they do not render well in your terminal, use plain text:
 
 ```lua
 require("postilla").setup({ icons = "ascii" })
+```
+
+With a [Nerd Font](https://www.nerdfonts.com), use its symbols:
+
+```lua
+require("postilla").setup({ icons = "nerd" })
 ```
 
 Or replace single symbols:
@@ -325,8 +345,13 @@ require("postilla").setup({
 ```
 
 The symbols are `comment`, `stale`, `current`, `reviewed`, `expanded`,
-`collapsed`, `arrow`, `separator`, `connector`, and `fold`. Add
-`preset = "ascii"` to the table to start from the plain-text set.
+`collapsed`, `arrow`, `separator`, `fold`, `ellipsis`, `bar` (the sign of
+commented lines), `box` (a list of six symbols for a comment box: top left,
+horizontal, top right, vertical, bottom right, and bottom left corners),
+`filler` (lines missing on one side of the split diff),
+`progress_done` and `progress_todo` (the review progress bar), `branch`, and
+`lock`. Add `preset = "ascii"` or `preset = "nerd"` to the table to start
+from that set.
 
 The files panel also shows a file-type icon when
 [mini.icons](https://github.com/nvim-mini/mini.nvim) or
@@ -362,6 +387,33 @@ page, set `click = "<LeftRelease>"`.
 
 Floating windows use your `winborder` option (Neovim 0.11 or newer). Without
 it they have a rounded border.
+
+### Highlights
+
+Postilla takes its colours from your colorscheme. Some are mixed from it,
+which needs `termguicolors`; without it they link to standard groups. To
+change a colour, set its highlight group:
+
+```lua
+vim.api.nvim_set_hl(0, "PostillaCard", { bg = "#20242c" })
+```
+
+| Group | Used for |
+| --- | --- |
+| `PostillaPanelCurrentLine` | The current file's row in the files panel |
+| `PostillaPanelDim` | Directories, reviewed files, and other details |
+| `PostillaPanelStale` | Comment counts of files with stale comments |
+| `PostillaPanelAdded`, `PostillaPanelRemoved`, `PostillaPanelChanged` | Line counts and file status |
+| `PostillaPanelCurrent`, `PostillaPanelGroup`, `PostillaPanelComments` | Current file, group headings, comment counts |
+| `PostillaProgressDone`, `PostillaProgressTodo` | The review progress bar |
+| `PostillaCard` | Background of comment boxes |
+| `PostillaCardBorder`, `PostillaCardId`, `PostillaCardMeta`, `PostillaCardBody` | Border, id, line numbers and hints, and text of a comment box |
+| `PostillaCardStaleBorder`, `PostillaCardStaleId` | Border and id of a stale comment's box |
+| `PostillaMarker`, `PostillaMarkerStale`, `PostillaMarkerText` | End-of-line markers and range signs |
+| `PostillaDiffAdded`, `PostillaDiffRemoved` | Changed lines; add `Text`, `Nr`, or `Sign` for changed words, line numbers, and `+`/`-` signs |
+| `PostillaDiffFiller` | Lines missing on one side of the split diff |
+| `PostillaFold` | Folded unchanged lines |
+| `PostillaKey`, `PostillaSourceNr` | Key hints of the comment window, and the lines being commented |
 
 For the original floating editor:
 

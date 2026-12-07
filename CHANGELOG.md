@@ -34,6 +34,17 @@
   between them, and `diff.layout` sets the default.
 - Removed lines are coloured as removed and added lines as added in both
   layouts, using the colorscheme's diff colours.
+- Saved comments show in a box below the lines they are about, with the
+  line numbers in its top border and how to edit it in the bottom one.
+  `marker.max_lines` (5 by default) sets how many lines of text a box shows.
+- A bar in the sign column marks every line of a commented range.
+- Winbars in the diff review show the revision it compares against, the
+  change the cursor is in ("change 2/5"), and the file's comments. The files
+  panel's winbar shows the review's progress.
+- A `"nerd"` icons preset with Nerd Font glyphs.
+- A highlight group for every colour Postilla draws, listed in
+  `:help postilla-highlights`. Colours are mixed from the colorscheme and
+  follow it when it changes.
 
 ### Changed
 
@@ -74,6 +85,18 @@
   of each comment. Older session files still load.
 - A branch review follows the fork point after a rebase onto a newer base,
   instead of comparing against the commit the branch used to start from.
+- The files panel uses fixed columns, tints the current file's row, dims
+  reviewed files, shows counts of stale comments in the warning colour, and
+  marks finished groups.
+- The comment window shows the comment's location and key hints in its
+  winbar, a placeholder while it is empty, and marks the lines being
+  commented in the source window.
+- The unified layout pairs removed and added lines by the text they share,
+  so changed words are highlighted on the right lines.
+- Previews and paths are shortened by screen cells, so wide and multibyte
+  characters are never cut in half.
+- Leaving the split diff restores the window options it changed, such as
+  folds and 'fillchars'.
 
 ## v0.2.0 - 2026-08-12
 
