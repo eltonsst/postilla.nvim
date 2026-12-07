@@ -24,12 +24,9 @@
 - File groups in the panel (Implementation, Tests, Documentation,
   Generated) that can be folded, set by path, generated-code headers, or
   `.gitattributes`. `diff.group_files = false` keeps a flat list.
-- An `icons` option with a plain-text `"ascii"` preset and per-symbol
-  overrides.
-- A `g?` help window in the files panel, and `diff.panel_keys` to change or
-  disable the panel's keys.
-- Double-click in the files panel opens a file or folds a group. A single
-  click can do the same with `panel_keys = { click = "<LeftRelease>" }`.
+- An `icons` option that replaces single symbols.
+- A `g?` help window in the files panel.
+- Double-click in the files panel opens a file or folds a group.
 - A unified diff layout next to the split one. `:PostillaLayout` switches
   between them, and `diff.layout` sets the default.
 - Removed lines are coloured as removed and added lines as added in both
@@ -41,13 +38,15 @@
 - Winbars in the diff review show the revision it compares against, the
   change the cursor is in ("change 2/5"), and the file's comments. The files
   panel's winbar shows the review's progress.
-- A `"nerd"` icons preset with Nerd Font glyphs.
 - A highlight group for every colour Postilla draws, listed in
   `:help postilla-highlights`. Colours are mixed from the colorscheme and
   follow it when it changes.
 
 ### Changed
 
+- The comment window uses its own `postilla-comment` filetype instead of
+  `markdown`, so Markdown plugins no longer render a comment while it is
+  written.
 - Files panel lines show the file name first, with a file-type icon when
   mini.icons or nvim-web-devicons is installed, then the directory dimmed and
   shortened from the left, and the comment and line counts aligned on the
@@ -102,6 +101,7 @@
 
 - The `keymap` option. Map `:PostillaComment` and the other commands
   yourself, for example with lazy.nvim's `keys`.
+- The migration of `.local-review` state from local-review.nvim.
 
 ## v0.2.0 - 2026-08-12
 

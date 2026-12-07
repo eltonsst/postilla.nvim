@@ -94,14 +94,6 @@ function M.buffer_for_comment(comment)
 end
 
 function M.load(root, state, restore_extmark)
-	local migration, migration_error = storage.migrate_legacy(root)
-	if migration_error then
-		vim.notify(string.format("Postilla state migration warning: %s", migration_error), vim.log.levels.WARN)
-	end
-	if migration.migrated then
-		vim.notify(string.format("Migrated legacy review state to %s", storage.project_dir(root)), vim.log.levels.INFO)
-	end
-
 	local path = M.path(root)
 
 	if vim.fn.filereadable(path) ~= 1 then

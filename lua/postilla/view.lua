@@ -171,12 +171,10 @@ local function create_panel_buffer()
 	return bufnr
 end
 
--- The panel's actions in the order the help window lists them, with their
--- default keys. Users replace the keys of an action, or disable it with
--- false, through the panel_keys option.
+-- The panel's actions, in the order the help window lists them.
 local PANEL_ACTIONS = {
 	{ name = "open", keys = { "<CR>", "o" }, description = "Open the file's diff, or fold the group" },
-	{ name = "click", keys = { "<2-LeftMouse>" }, description = "Same as open, with the mouse" },
+	{ name = "click", keys = { "<2-LeftMouse>" }, label = "double-click", description = "Same as <CR>" },
 	{ name = "reviewed", keys = { "r" }, description = "Mark the file as reviewed, or clear the mark" },
 	{ name = "hide_reviewed", keys = { "H" }, description = "Hide or show reviewed files" },
 	{ name = "refresh", keys = { "R" }, description = "Reload the changed files" },
@@ -184,76 +182,56 @@ local PANEL_ACTIONS = {
 	{ name = "help", keys = { "g?" }, description = "Show this help" },
 }
 
-local UNIFIED_HELP = {
-	{ "K", "Documentation from the file's language server" },
-	{ "gf", "Open the working file at this line, to edit it" },
-	{ "]c, [c", "Next or previous change" },
+-- The help window's sections: a title and { keys, description } rows.
+local HELP_SECTIONS = {
+	{
+		"Files panel",
+		vim.tbl_map(function(action)
+			return { action.label or table.concat(action.keys, ", "), action.description }
+		end, PANEL_ACTIONS),
+	},
+	{
+		"Unified diff",
+		{
+			{ "K", "Documentation from the file's language server" },
+			{ "gf", "Open the working file at this line, to edit it" },
+			{ "]c, [c", "Next or previous change" },
+		},
+	},
+	{
+		"Commands",
+		{
+			{ ":PostillaComment", "Comment on the line or selection" },
+			{ ":PostillaNextFile", "Show the next changed file" },
+			{ ":PostillaPrevFile", "Show the previous changed file" },
+			{ ":PostillaReviewed", "Mark the file as reviewed and move on" },
+			{ ":PostillaLayout", "Switch between split and unified" },
+			{ ":PostillaPanel", "Show or hide this panel" },
+			{ ":PostillaDone", "Copy the review and finish" },
+		},
+	},
 }
 
-local COMMAND_HELP = {
-	{ ":PostillaComment", "Comment on the line or selection" },
-	{ ":PostillaNextFile", "Show the next changed file" },
-	{ ":PostillaPrevFile", "Show the previous changed file" },
-	{ ":PostillaReviewed", "Mark the file as reviewed and move on" },
-	{ ":PostillaLayout", "Switch between split and unified" },
-	{ ":PostillaPanel", "Show or hide this panel" },
-	{ ":PostillaDone", "Copy the review and finish" },
-}
-
---- Return the keys of a panel action as a list: the user's keys when set,
---- the default keys otherwise, and no keys when the user disabled it.
-function M.panel_keys(action, configured)
-	local keys = configured and configured[action.name]
-	if keys == nil then
-		return action.keys
-	end
-	if keys == false then
-		return {}
-	end
-	return type(keys) == "table" and keys or { keys }
-end
-
---- Build the text of the help window.
-local MOUSE_LABELS = {
-	["<LeftMouse>"] = "click",
-	["<LeftRelease>"] = "click",
-	["<2-LeftMouse>"] = "double-click",
-}
-
-function M.help_lines(configured)
-	local rows = {}
+local function help_lines()
 	local width = 0
-	for _, action in ipairs(PANEL_ACTIONS) do
-		local labels = vim.tbl_map(function(key)
-			return MOUSE_LABELS[key] or key
-		end, M.panel_keys(action, configured))
-		local keys = table.concat(labels, ", ")
-		if keys ~= "" then
-			table.insert(rows, { keys, action.description })
-			width = math.max(width, #keys)
+	for _, section in ipairs(HELP_SECTIONS) do
+		for _, row in ipairs(section[2]) do
+			width = math.max(width, #row[1])
 		end
-	end
-	for _, command in ipairs(COMMAND_HELP) do
-		width = math.max(width, #command[1])
 	end
 
 	local row_format = string.format(" %%-%ds  %%s", width)
-	local lines = { " Files panel", "" }
-	for _, row in ipairs(rows) do
-		table.insert(lines, string.format(row_format, row[1], row[2]))
-	end
-	vim.list_extend(lines, { "", " Unified diff", "" })
-	for _, row in ipairs(UNIFIED_HELP) do
-		table.insert(lines, string.format(row_format, row[1], row[2]))
-	end
-	vim.list_extend(lines, { "", " Commands", "" })
-	for _, command in ipairs(COMMAND_HELP) do
-		table.insert(lines, string.format(row_format, command[1], command[2]))
+	local lines = {}
+	for index, section in ipairs(HELP_SECTIONS) do
+		vim.list_extend(lines, index > 1 and { "", " " .. section[1], "" } or { " " .. section[1], "" })
+		for _, row in ipairs(section[2]) do
+			table.insert(lines, string.format(row_format, row[1], row[2]))
+		end
 	end
 	return lines
 end
 
-local function map_panel_keys(bufnr, handlers, configured)
+local function map_panel_keys(bufnr, handlers)
 	local function on_file(handler)
 		return function()
 			local file = M.file_under_cursor()
@@ -295,14 +273,13 @@ local function map_panel_keys(bufnr, handlers, configured)
 		hide_reviewed = handlers.toggle_hide_reviewed,
 		refresh = handlers.refresh,
 		close = handlers.close,
+		help = function()
+			ui.open_help(help_lines())
+		end,
 	}
-	callbacks.help = function()
-		local help_action = PANEL_ACTIONS[#PANEL_ACTIONS]
-		ui.open_help(M.help_lines(configured), M.panel_keys(help_action, configured))
-	end
 
 	for _, action in ipairs(PANEL_ACTIONS) do
-		for _, key in ipairs(M.panel_keys(action, configured)) do
+		for _, key in ipairs(action.keys) do
 			vim.keymap.set("n", key, callbacks[action.name], {
 				buffer = bufnr,
 				nowait = true,
@@ -363,7 +340,7 @@ local function open_panel()
 
 	view.panel_win = panel_win
 	view.panel_buf = panel_buf
-	map_panel_keys(panel_buf, view.handlers, view.panel_keys)
+	map_panel_keys(panel_buf, view.handlers)
 	equalize_windows()
 end
 
@@ -713,12 +690,9 @@ function M.refresh_panel(options)
 	view.line_groups = line_groups
 
 	-- Point at the help below the last line, without adding a buffer line.
-	local help_keys = M.panel_keys(PANEL_ACTIONS[#PANEL_ACTIONS], view.panel_keys)
-	if help_keys[1] then
-		vim.api.nvim_buf_set_extmark(view.panel_buf, namespace, #lines - 1, 0, {
-			virt_lines = { { { "" } }, { { string.format("  %s help", help_keys[1]), "PostillaPanelDim" } } },
-		})
-	end
+	vim.api.nvim_buf_set_extmark(view.panel_buf, namespace, #lines - 1, 0, {
+		virt_lines = { { { "" } }, { { "  g? help", "PostillaPanelDim" } } },
+	})
 
 	set_local(view.panel_win, "winbar", WINBAR)
 
@@ -792,8 +766,7 @@ end
 --- Open the review tab: files panel on the left, then the old version and the
 --- working file side by side. Focuses the existing tab when it is open.
 --- options.panel_width sets the panel width, options.panel_hidden starts
---- with the panel hidden, options.panel_keys replaces the panel's keys,
---- options.layout is "split" or "unified", options.fold_unchanged = false
+--- with the panel hidden, options.layout is "split" or "unified", options.fold_unchanged = false
 --- shows whole files instead of folding unchanged lines, and options.marker
 --- is the marker option the unified layout draws comments with.
 ---
@@ -825,7 +798,6 @@ function M.open(review, handlers, options)
 		origin_tab = origin_tab,
 		tab = tab,
 		panel_width = options.panel_width or 40,
-		panel_keys = options.panel_keys,
 		panel_win = nil,
 		panel_buf = nil,
 		layout = options.layout == "unified" and "unified" or "split",

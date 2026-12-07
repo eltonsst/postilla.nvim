@@ -11,7 +11,6 @@ CONTENTS                                          *postilla-contents*
   6. Diff review............................|postilla-diff|
   7. Highlights.............................|postilla-highlights|
   8. Healthcheck............................|postilla-health|
-  9. Migration..............................|postilla-migration|
 
 ==============================================================================
 OVERVIEW                                          *postilla-overview*
@@ -73,7 +72,7 @@ Default configuration:
 >
   require("postilla").setup({
     context_lines = 5,
-    icons = "default",
+    icons = {},
     state_dir = nil,
     marker = {
       style = "virtual_line",
@@ -90,7 +89,6 @@ Default configuration:
       panel_width = 40,
       group_files = true,
       fold_unchanged = true,
-      panel_keys = {},
     },
   })
 <
@@ -102,21 +100,17 @@ context_lines~
 
 						*postilla-icons*
 icons~
-    The symbols Postilla draws. "default" uses Unicode symbols, "nerd" uses
-    Nerd Font glyphs, and "ascii" uses plain text. A table replaces single
-    symbols: >
+    The symbols Postilla draws. A table replaces single symbols, for
+    example with plain text or Nerd Font glyphs: >
       icons = { comment = "#", reviewed = "x" }
 <    The symbols are comment, stale, current, reviewed, expanded, collapsed,
     arrow, separator, fold, ellipsis, bar (the sign of commented lines), box
     (a list of six symbols for a comment box: top left, horizontal, top
     right, vertical, bottom right, and bottom left), filler (lines missing
     on one side of the split diff), progress_done and
-    progress_todo (the review progress bar), branch, and lock. The table may
-    set preset = "ascii" or preset = "nerd" to start from that set.
-    filetype = false
-    hides the file-type icons that the files panel takes from mini.icons or
-    nvim-web-devicons when one of them is installed; the "ascii" preset hides
-    them too.
+    progress_todo (the review progress bar), branch, and lock.
+    filetype = false hides the file-type icons that the files panel takes
+    from mini.icons or nvim-web-devicons when one of them is installed.
 
                                                         *postilla-state_dir*
 state_dir~
@@ -145,9 +139,8 @@ diff~
     panel_width is the width of the files panel in columns, or a share of
     the editor width when below 1, such as 0.25. group_files groups the
     panel by kind of file (true by default); see |postilla-diff-groups|.
-    panel_keys replaces the keys of the files panel; see
-    |postilla-panel-keys|. fold_unchanged folds the unchanged lines around
-    the changes (true by default); false shows every file fully expanded.
+    fold_unchanged folds the unchanged lines around the changes (true by
+    default); false shows every file fully expanded.
 
 ==============================================================================
 COMMANDS                                          *postilla-commands*
@@ -155,11 +148,11 @@ COMMANDS                                          *postilla-commands*
                                                         *:PostillaStart*
 :PostillaStart~
     Start a review session. If saved state exists for the current project,
-    restore the previous session. Legacy .local-review state is migrated.
+    restore the previous session.
 
                                                         *:PostillaComment*
 :PostillaComment~
-    Open a markdown scratch buffer for a review comment at the current line or
+    Open a scratch buffer for a review comment at the current line or
     selected range. By default it uses a bottom split so the reviewed code
     stays visible. Press <C-s> to save or <Esc> in normal mode to cancel.
 
@@ -211,7 +204,7 @@ COMMANDS                                          *postilla-commands*
 
                                                         *:PostillaEdit*
 :PostillaEdit {id}~
-    Reopen the markdown comment editor for an existing comment, for example:
+    Reopen the comment editor for an existing comment, for example:
 >
   :PostillaEdit R1
 <
@@ -352,27 +345,16 @@ buffer. It is drawn again when the file is written or changed outside Neovim,
 and by R in the files panel.
 
 						*postilla-panel-keys*
-Files panel mappings, with the name of each action:
+Files panel mappings:
 
-  <CR>, o    open            Open the file's diff. On a group heading, fold
-                             the group
-  double-click
-             click           Same as open, with the mouse
-  r          reviewed        Mark the file as reviewed, or clear the mark
-  H          hide_reviewed   Hide or show reviewed files
-  R          refresh         Reload the changed files
-  q          close           Close the diff review
-  g?         help            Show the keys in use and the main commands
-
-Change the keys with the diff.panel_keys option. Each action takes one key, a
-list of keys, or false to turn it off: >
-  diff = {
-    panel_keys = { open = { "<CR>", "l" }, reviewed = "m" },
-  }
-<
-The click action uses <2-LeftMouse>, so a single click only moves the cursor.
-Set click = "<LeftRelease>" to open files with a single click. Mouse actions
-need the 'mouse' option, which Neovim enables by default.
+  <CR>, o       Open the file's diff. On a group heading, fold the group
+  double-click  Same as <CR>. Needs the 'mouse' option, which Neovim enables
+                by default
+  r             Mark the file as reviewed, or clear the mark
+  H             Hide or show reviewed files
+  R             Reload the changed files
+  q             Close the diff review
+  g?            Show the keys and the main commands
 
 Each line of the panel shows the file name, then its directory, dimmed and
 shortened from the left, and the comment and line counts on the right.
@@ -486,17 +468,6 @@ The healthcheck verifies:
 - git executable availability
 - clipboard provider availability
 - Postilla state directory
-
-==============================================================================
-MIGRATION                                         *postilla-migration*
-
-postilla.nvim is the new name of local-review.nvim. Update the plugin
-specification to "eltonsst/postilla.nvim", require("postilla"), and use
-commands with the Postilla prefix.
-
-The legacy local_review module and LocalReview commands are not retained.
-Valid files under .local-review/ are migrated into Neovim's state directory
-the first time :PostillaStart runs for a project.
 
 ==============================================================================
  vim:tw=78:ts=8:noet:ft=help:norl:

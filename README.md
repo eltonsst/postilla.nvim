@@ -268,7 +268,7 @@ These are the default options:
 ```lua
 require("postilla").setup({
   context_lines = 5,
-  icons = "default",
+  icons = {},
   state_dir = nil,
   marker = {
     style = "virtual_line",
@@ -285,14 +285,12 @@ require("postilla").setup({
     panel_width = 40,
     group_files = true,
     fold_unchanged = true,
-    panel_keys = {},
   },
 })
 ```
 
 - `context_lines`: lines saved before and after the reviewed line.
-- `icons`: `"default"`, `"ascii"`, or a table of symbols to replace. See
-  [Icons](#icons).
+- `icons`: a table of symbols to replace. See [Icons](#icons).
 - `state_dir`: custom directory for Postilla state.
 - `marker.style`: `"virtual_line"` shows a comment in a box below the lines
   it is about, `"eol"` as a short label at the end of the last one.
@@ -308,28 +306,16 @@ require("postilla").setup({
 - `diff.group_files`: group the files panel by kind of file.
 - `diff.fold_unchanged`: fold unchanged lines around the changes; `false` shows
   whole files expanded.
-- `diff.panel_keys`: keys of the files panel. See [Panel keys](#panel-keys).
 
 ### Icons
 
 Postilla draws a few symbols, such as `◆` for a comment and `✓` for a
-reviewed file. If they do not render well in your terminal, use plain text:
-
-```lua
-require("postilla").setup({ icons = "ascii" })
-```
-
-With a [Nerd Font](https://www.nerdfonts.com), use its symbols:
-
-```lua
-require("postilla").setup({ icons = "nerd" })
-```
-
-Or replace single symbols:
+reviewed file. Replace any of them with the `icons` table, for example with
+plain text, or with glyphs from a [Nerd Font](https://www.nerdfonts.com):
 
 ```lua
 require("postilla").setup({
-  icons = { comment = "", reviewed = "" },
+  icons = { comment = "#", stale = "!", reviewed = "x" },
 })
 ```
 
@@ -339,38 +325,12 @@ commented lines), `box` (a list of six symbols for a comment box: top left,
 horizontal, top right, vertical, bottom right, and bottom left corners),
 `filler` (lines missing on one side of the split diff),
 `progress_done` and `progress_todo` (the review progress bar), `branch`, and
-`lock`. Add `preset = "ascii"` or `preset = "nerd"` to the table to start
-from that set.
+`lock`.
 
 The files panel also shows a file-type icon when
 [mini.icons](https://github.com/nvim-mini/mini.nvim) or
 [nvim-web-devicons](https://github.com/nvim-tree/nvim-web-devicons) is
-installed. Set `filetype = false` in the `icons` table to hide it; the
-`"ascii"` preset hides it too.
-
-### Panel keys
-
-Each action of the files panel takes one key, a list of keys, or `false` to
-turn it off:
-
-```lua
-require("postilla").setup({
-  diff = {
-    panel_keys = {
-      open = { "<CR>", "l" },
-      reviewed = "m",
-      hide_reviewed = false,
-    },
-  },
-})
-```
-
-The actions are `open`, `click`, `reviewed`, `hide_reviewed`, `refresh`,
-`close`, and `help`. The `g?` help window always shows the keys in use.
-
-`click` opens files with a double-click (`<2-LeftMouse>`), so a single click
-still only moves the cursor. For single-click opening, as in a pull-request
-page, set `click = "<LeftRelease>"`.
+installed. Set `filetype = false` in the `icons` table to hide it.
 
 ### Borders
 
@@ -426,10 +386,6 @@ If Neovim closes, reopen the project and run `:PostillaStart`. Your comments
 and markers will be restored. Postilla relocates comments when their exact code
 moves. If the reviewed code changed or became ambiguous, it marks the comment
 with `⚠` and blocks export until you delete and recreate that comment.
-
-Users upgrading from `local-review.nvim` only need to use
-`eltonsst/postilla.nvim`, `require("postilla")`, and the `Postilla*` commands.
-Old `.local-review` state is migrated automatically.
 
 ## Requirements
 

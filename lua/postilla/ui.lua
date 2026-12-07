@@ -8,7 +8,7 @@ local M = {}
 local source_namespace = vim.api.nvim_create_namespace("postilla-comment-source")
 local placeholder_namespace = vim.api.nvim_create_namespace("postilla-comment-placeholder")
 
-local PLACEHOLDER = "Feedback for the agent, in Markdown"
+local PLACEHOLDER = "Feedback for the agent"
 local CHANGE_LABELS = {
 	["+"] = "added",
 	["-"] = "removed",
@@ -40,7 +40,9 @@ local function create_comment_buffer(initial_text)
 	local bufnr = vim.api.nvim_create_buf(false, true)
 	vim.bo[bufnr].buftype = "nofile"
 	vim.bo[bufnr].bufhidden = "wipe"
-	vim.bo[bufnr].filetype = "markdown"
+	-- Its own filetype, so no Markdown plugin renders the comment while it is
+	-- written.
+	vim.bo[bufnr].filetype = "postilla-comment"
 	vim.bo[bufnr].swapfile = false
 
 	if initial_text and initial_text ~= "" then
@@ -371,9 +373,8 @@ function M.open_preview(output, line_map, on_copy, on_jump)
 	end, { buffer = bufnr, nowait = true, desc = "Jump to Postilla comment" })
 end
 
---- Show read-only help text in a centred float. q, <Esc>, or any of the
---- given keys closes it.
-function M.open_help(lines, close_keys)
+--- Show read-only help text in a centred float. q, <Esc>, or g? closes it.
+function M.open_help(lines)
 	local bufnr = vim.api.nvim_create_buf(false, true)
 	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
 	vim.bo[bufnr].buftype = "nofile"
@@ -408,9 +409,7 @@ function M.open_help(lines, close_keys)
 		end
 	end
 
-	local keys = { "q", "<Esc>" }
-	vim.list_extend(keys, close_keys or {})
-	for _, key in ipairs(keys) do
+	for _, key in ipairs({ "q", "<Esc>", "g?" }) do
 		vim.keymap.set("n", key, close, { buffer = bufnr, nowait = true, desc = "Close Postilla help" })
 	end
 	vim.api.nvim_create_autocmd("BufLeave", { buffer = bufnr, once = true, callback = close })

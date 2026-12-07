@@ -20,7 +20,7 @@ local M = {}
 
 local config = {
 	context_lines = 5,
-	icons = "default",
+	icons = {},
 	marker = {
 		style = "virtual_line",
 		max_lines = 5,
@@ -36,7 +36,6 @@ local config = {
 		panel_width = 40,
 		group_files = true,
 		fold_unchanged = true,
-		panel_keys = {},
 	},
 }
 
@@ -367,7 +366,6 @@ local function open_review_file(file, options)
 
 	view.open(state.review, review_handlers, {
 		panel_width = config.diff.panel_width,
-		panel_keys = config.diff.panel_keys,
 		panel_hidden = state.review.panel_hidden,
 		layout = state.review.layout or config.diff.layout,
 		fold_unchanged = config.diff.fold_unchanged,
@@ -451,14 +449,6 @@ review_handlers = {
 function M.setup(opts)
 	opts = opts or {}
 	config = vim.tbl_deep_extend("force", config, opts)
-	-- A preset name or a table of symbols replaces the previous choice whole.
-	if opts.icons ~= nil then
-		config.icons = opts.icons
-	end
-	-- The same goes for the keys of each panel action.
-	for action, keys in pairs(opts.diff and opts.diff.panel_keys or {}) do
-		config.diff.panel_keys[action] = keys
-	end
 	storage.setup({ state_dir = config.state_dir })
 	icons.setup(config.icons)
 
