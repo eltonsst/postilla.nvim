@@ -136,6 +136,31 @@ test("forwards an explicit Ex range to PostillaComment", function()
 	assert_equal(4, captured_end)
 end)
 
+test("comments on the whole file with PostillaCommentFile", function()
+	local root = h.repository()
+	h.write_file(root, "a.lua", { "local a = 1", "return a" })
+	require("postilla.storage").setup({ state_dir = h.temporary_directory() })
+	local original_buf = vim.api.nvim_get_current_buf()
+	vim.cmd.edit(vim.fs.joinpath(root, "a.lua"))
+	local bufnr = vim.api.nvim_get_current_buf()
+	vim.cmd("runtime plugin/postilla.lua")
+
+	vim.cmd("PostillaCommentFile")
+	vim.api.nvim_buf_set_lines(0, 0, -1, false, { "Split this file." })
+	local ok, err = pcall(vim.fn.maparg("<C-s>", "i", false, true).callback)
+	assert_true(ok, err)
+
+	local comment = require("postilla.state").comments[1]
+	assert_equal("a.lua", comment.file)
+	assert_true(comment_model.is_file_level(comment))
+	assert_equal(false, comment.stale)
+	assert_equal("## a.lua (file-level)\nSplit this file.\n", require("postilla.revdiff").build({ comment }))
+
+	h.finish_review()
+	vim.api.nvim_set_current_buf(original_buf)
+	vim.api.nvim_buf_delete(bufnr, { force = true })
+end)
+
 test("returns to Normal mode after saving a comment", function()
 	local original_win = vim.api.nvim_get_current_win()
 	local original_buf = vim.api.nvim_get_current_buf()

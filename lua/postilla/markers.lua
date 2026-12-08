@@ -54,6 +54,9 @@ end
 -- when the code no longer matches.
 local function card_meta(comment)
 	local separator = icons.get().separator
+	if comment_model.is_file_level(comment) then
+		return comment.stale and string.format("file %s stale", separator) or "file"
+	end
 	local meta = (comment.end_line and "lines " or "line ") .. comment_model.lines(comment)
 	local change = comment_model.CHANGE_LABELS[comment.change_type]
 	if change then
@@ -233,10 +236,15 @@ function M.place(comment, namespace, options)
 	highlights.setup()
 	options = options or {}
 
+	-- A comment on the whole file sits below its first line, with no signs.
+	-- Neovim hides virtual lines above the first line until you scroll up.
+	local file_level = comment_model.is_file_level(comment)
 	local line_count = vim.api.nvim_buf_line_count(comment.bufnr)
-	local first = math.min(comment.start_line, line_count)
+	local first = math.min(math.max(comment.start_line, 1), line_count)
 	local last = math.min(comment.end_line or first, line_count)
-	comment.sign_ids = place_range_signs(comment, first, last)
+	if not file_level then
+		comment.sign_ids = place_range_signs(comment, first, last)
+	end
 
 	if options.style == "virtual_line" then
 		return vim.api.nvim_buf_set_extmark(comment.bufnr, namespace, last - 1, 0, {
@@ -244,7 +252,6 @@ function M.place(comment, namespace, options)
 				max_lines = options.max_lines,
 				width = M.text_width(comment.bufnr),
 			}),
-			virt_lines_above = false,
 		})
 	end
 

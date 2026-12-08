@@ -163,6 +163,13 @@ COMMANDS                                          *postilla-commands*
   :10,15PostillaComment
 <
 
+                                                    *:PostillaCommentFile*
+:PostillaCommentFile~
+    Comment on the whole file rather than some of its lines. In a diff
+    review it uses the file shown in the diff, or the file under the cursor
+    in the files panel. The comment is exported as a "(file-level)" record
+    with no line number, and its box sits below the first line of the file.
+
                                                         *:PostillaDone*
 :PostillaDone~
     Generate RevDiff-compatible annotations, copy them to the + register, write
@@ -287,6 +294,8 @@ The base is the commit where the given revision and HEAD forked, as in a pull
 request. Commits that landed on the other branch afterwards are not shown. The
 base is fixed when the review starts, so the old version stays the same while
 the review is open. Uncommitted changes in the working tree are included.
+This is like "git diff main..." plus uncommitted changes, and differs from
+"revdiff main", which compares directly with the tip of main.
 When the checkout no longer contains the base, for example after switching
 branches, the review starts again from the same revision name. A review
 against a revision other than HEAD also starts again when HEAD forks from it
@@ -301,6 +310,8 @@ line:
   comment is attached there and follows later edits.
 - An added or changed line in the working file is exported as a "(+)" record.
 - Any other line in the working file is exported as a "( )" record.
+- A comment from |:PostillaCommentFile| is exported as a "(file-level)"
+  record, with no line number.
 >
   ## store.go:18 (-)
   Do not remove this validation.

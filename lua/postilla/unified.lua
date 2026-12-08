@@ -497,7 +497,8 @@ function M.draw_comments(bufnr, comments, options)
 
 	for _, comment in ipairs(comments) do
 		local side = comment.side == "old" and "old" or "new"
-		local line = M.find_line(bufnr, side, comment.end_line or comment.start_line)
+		-- A comment on the whole file goes below the first line.
+		local line = comment.start_line == 0 and 1 or M.find_line(bufnr, side, comment.end_line or comment.start_line)
 
 		if line and cards then
 			vim.api.nvim_buf_set_extmark(bufnr, comment_namespace, line - 1, 0, {

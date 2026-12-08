@@ -10,6 +10,10 @@ vim.api.nvim_create_user_command("PostillaComment", function(opts)
 	end
 end, { range = true })
 
+vim.api.nvim_create_user_command("PostillaCommentFile", function()
+	require("postilla").comment_file()
+end, {})
+
 vim.api.nvim_create_user_command("PostillaDone", function()
 	require("postilla").done()
 end, {})

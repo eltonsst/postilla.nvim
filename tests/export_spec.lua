@@ -35,6 +35,18 @@ test("sorts RevDiff records and formats line and range annotations", function()
 	)
 end)
 
+test("writes a file-level record before the line records of its file", function()
+	local rendered = revdiff.build({
+		{ file = "a.lua", start_line = 3, change_type = "+", comment = "Rename this." },
+		{ file = "a.lua", start_line = 0, change_type = " ", comment = "Split this file." },
+	})
+
+	assert_equal(
+		"## a.lua (file-level)\n" .. "Split this file.\n" .. "\n" .. "## a.lua:3 (+)\n" .. "Rename this.\n",
+		rendered
+	)
+end)
+
 test("preserves multiline markdown and escapes RevDiff-like body headers", function()
 	local rendered = revdiff.build({
 		{

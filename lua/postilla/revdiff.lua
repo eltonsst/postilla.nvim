@@ -23,7 +23,10 @@ function M.build(comments)
 	local output_line = 1
 
 	for _, comment in ipairs(comment_model.sorted(comments)) do
-		local header = string.format("## %s:%s (%s)", comment.file, comment_model.lines(comment), comment.change_type)
+		local header = "## " .. comment_model.where(comment)
+		if not comment_model.is_file_level(comment) then
+			header = string.format("%s (%s)", header, comment.change_type)
+		end
 		local record = header .. "\n" .. escape_header_lines(comment.comment)
 		local line_count = #vim.split(record, "\n", { plain = true })
 		for line = output_line, output_line + line_count - 1 do

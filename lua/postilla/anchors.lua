@@ -96,8 +96,9 @@ function M.resolve(comment)
 	return not comment.stale
 end
 
+--- A comment on the whole file has no lines to follow, so it gets no anchor.
 function M.place(comment, namespace)
-	if not comment.bufnr or not vim.api.nvim_buf_is_valid(comment.bufnr) then
+	if comment.start_line == 0 or not comment.bufnr or not vim.api.nvim_buf_is_valid(comment.bufnr) then
 		return nil
 	end
 

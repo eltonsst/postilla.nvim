@@ -4,6 +4,8 @@
 
 ### Added
 
+- `:PostillaCommentFile` to comment on a whole file, exported as a revdiff
+  `(file-level)` record.
 - Line-range comments from Visual mode and Ex command ranges.
 - Range highlighting while writing and range locations in the comment editor.
 - Extmark anchors that follow edited buffers and relocate restored comments.

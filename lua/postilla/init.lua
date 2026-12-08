@@ -313,6 +313,58 @@ local function capture_location(start_line, end_line)
 	return captured
 end
 
+--- Where a comment on a whole file goes. In the files panel that is the
+--- file under the cursor, in a diff the working file, or the old version
+--- when the file was deleted.
+local function capture_file_location()
+	local root, file, side, file_bufnr
+	local bufnr = vim.api.nvim_get_current_buf()
+	local review = state.review
+	local unified_info = unified.info(bufnr)
+	local blob = blobs.info(bufnr)
+	local panel_file = view.file_under_cursor()
+	local review_file = panel_file
+		or (
+			unified_info
+			and review
+			and review.root == unified_info.root
+			and review_model.find(review, unified_info.path)
+		)
+
+	if review_file then
+		root = review.root
+		file = review_model.new_path(review_file)
+		side = review_file.status == "D" and "old" or nil
+		if side then
+			file = review_model.old_path(review_file)
+		end
+	elseif blob then
+		root = blob.root
+		file = counterpart_path(blob)
+		if not file or not session.buffer_for_file(root, file) then
+			file, side = blob.path, "old"
+		end
+	else
+		local path = vim.api.nvim_buf_get_name(bufnr)
+		if path == "" or vim.bo[bufnr].buftype ~= "" then
+			return nil
+		end
+		root = paths.project_root_for(path)
+		file = paths.relative_path(root, path)
+		file_bufnr = bufnr
+	end
+
+	local captured = {
+		root = root,
+		file = file,
+		start_line = 0,
+		side = side,
+		base = side and (blob and blob.sha or review.base) or nil,
+	}
+	captured.bufnr = file_bufnr or session.buffer_for_comment(captured)
+	return captured.bufnr and captured or nil
+end
+
 local review_handlers
 
 -- With nothing to show against HEAD, the usual intent is to review the branch,
@@ -481,6 +533,20 @@ function M.start(options)
 	end
 end
 
+local function open_new_comment(review_location)
+	local window_options = vim.tbl_deep_extend("force", config.comment_window, {
+		comment_count = #state.comments,
+		source_range = review_location.source_range,
+	})
+	ui.open_comment_window(review_location, function(comment)
+		local stored = add_comment(review_location, comment)
+		vim.notify(
+			string.format("Stored review comment %s for %s", stored.id, comment_model.where(stored)),
+			vim.log.levels.INFO
+		)
+	end, nil, window_options)
+end
+
 function M.comment(start_line, end_line)
 	if not state.active then
 		M.start({ quiet = true })
@@ -491,17 +557,21 @@ function M.comment(start_line, end_line)
 		vim.notify("There is no line to comment on here", vim.log.levels.WARN)
 		return
 	end
-	local window_options = vim.tbl_deep_extend("force", config.comment_window, {
-		comment_count = #state.comments,
-		source_range = review_location.source_range,
-	})
-	ui.open_comment_window(review_location, function(comment)
-		local stored = add_comment(review_location, comment)
-		vim.notify(
-			string.format("Stored review comment %s for %s:%s", stored.id, stored.file, comment_model.lines(stored)),
-			vim.log.levels.INFO
-		)
-	end, nil, window_options)
+	open_new_comment(review_location)
+end
+
+--- Comment on the whole file, rather than on some of its lines.
+function M.comment_file()
+	if not state.active then
+		M.start({ quiet = true })
+	end
+
+	local review_location = capture_file_location()
+	if not review_location then
+		vim.notify("There is no file to comment on here", vim.log.levels.WARN)
+		return
+	end
+	open_new_comment(review_location)
 end
 
 --- Open the diff review: every file changed against a base revision, with
@@ -883,7 +953,7 @@ function M.status()
 	local latest = state.comments[#state.comments]
 
 	if latest then
-		message = message .. string.format("\nLatest: %s at %s:%s", latest.id, latest.file, comment_model.lines(latest))
+		message = message .. string.format("\nLatest: %s at %s", latest.id, comment_model.where(latest))
 	end
 
 	vim.notify(message, vim.log.levels.INFO)
@@ -905,7 +975,7 @@ function M.list()
 
 		table.insert(items, {
 			bufnr = comment.bufnr,
-			lnum = comment.start_line,
+			lnum = math.max(comment.start_line, 1),
 			col = 1,
 			text = string.format("%s%s%s: %s", comment.id, range, stale, first_line),
 		})
@@ -936,7 +1006,7 @@ local function jump_to_comment(comment)
 		return false
 	end
 
-	local line = comment.start_line
+	local line = math.max(comment.start_line, 1)
 	local on_old_side = comment.side == "old"
 	local file = review_file_for(comment)
 	local in_review_tab = view.in_review_tab()
@@ -1020,10 +1090,7 @@ local function navigate(direction)
 	if not jump_to_comment(comment) then
 		return
 	end
-	vim.notify(
-		string.format("%s at %s:%s", comment.id, comment.file, comment_model.lines(comment)),
-		vim.log.levels.INFO
-	)
+	vim.notify(string.format("%s at %s", comment.id, comment_model.where(comment)), vim.log.levels.INFO)
 end
 
 function M.next()

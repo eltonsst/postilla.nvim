@@ -25,10 +25,6 @@ function M.float_border()
 	return "rounded", true
 end
 
-local function location_label(location)
-	return location.file .. ":" .. comment_model.lines(location)
-end
-
 local function create_comment_buffer(initial_text)
 	local bufnr = vim.api.nvim_create_buf(false, true)
 	vim.bo[bufnr].bufhidden = "wipe"
@@ -104,7 +100,7 @@ local function comment_winbar(location, options, editing)
 		"%* %#Title#",
 		text.escape(editing and location.id and ("Edit " .. location.id) or "New comment"),
 		"%*  ",
-		text.escape(location_label(location)),
+		text.escape(comment_model.where(location)),
 	}
 	local change = change_label(location)
 	if change then
@@ -138,7 +134,9 @@ local function source_highlight(source_winid, location, source_range)
 	local source_bufnr = vim.api.nvim_win_get_buf(source_winid)
 	local first_line, last_line
 
-	if source_range then
+	if comment_model.is_file_level(location) then
+		return nil
+	elseif source_range then
 		first_line, last_line = source_range[1], source_range[2]
 	elseif location.bufnr and source_bufnr == location.bufnr then
 		first_line = location.start_line
@@ -231,7 +229,7 @@ function M.open_comment_window(location, on_confirm, initial_text, options)
 	if layout == "float" then
 		local width = math.min(options.width or 80, math.floor(vim.o.columns * 0.8))
 		local height = math.min(options.height or 12, math.floor(vim.o.lines * 0.4))
-		winid = open_float(bufnr, width, height, string.format(" Review %s ", location_label(location)))
+		winid = open_float(bufnr, width, height, string.format(" Review %s ", comment_model.where(location)))
 	else
 		local max_height = math.max(3, math.floor(vim.o.lines * 0.4))
 		local height = math.min(math.max(3, math.floor(options.height or 10)), max_height)

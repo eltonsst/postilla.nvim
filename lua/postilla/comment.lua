@@ -18,7 +18,8 @@ function M.new(fields)
 		file = fields.file,
 		-- Older session files have only "line".
 		start_line = fields.start_line or fields.line,
-		-- nil for a single line.
+		-- nil for a single line. A comment on the whole file has start_line 0
+		-- and no end_line, as in revdiff.
 		end_line = fields.end_line,
 		-- "+" on added lines, "-" on removed ones, " " elsewhere.
 		change_type = fields.change_type or " ",
@@ -33,12 +34,25 @@ function M.new(fields)
 	}
 end
 
+--- Tell whether a comment is about the whole file rather than some lines.
+function M.is_file_level(comment)
+	return comment.start_line == 0
+end
+
 --- "4", or "4-7" for a range.
 function M.lines(comment)
 	if comment.end_line then
 		return string.format("%d-%d", comment.start_line, comment.end_line)
 	end
 	return tostring(comment.start_line)
+end
+
+--- "path:4-7", or "path (file-level)" for a comment on the whole file.
+function M.where(comment)
+	if M.is_file_level(comment) then
+		return comment.file .. " (file-level)"
+	end
+	return comment.file .. ":" .. M.lines(comment)
 end
 
 function M.stale(comments)
