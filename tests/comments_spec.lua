@@ -3,8 +3,8 @@ local h = require("tests.helpers")
 local test, assert_equal, assert_true = h.test, h.assert_equal, h.assert_true
 
 local anchors = require("postilla.anchors")
+local comment_model = require("postilla.comment")
 local location = require("postilla.location")
-local navigation = require("postilla.navigation")
 local postilla = require("postilla")
 local text = require("postilla.text")
 local ui = require("postilla.ui")
@@ -15,10 +15,8 @@ test("tracks line ranges as the buffer changes", function()
 	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "one", "two", "three", "four" })
 	local comment = {
 		bufnr = bufnr,
-		line = 2,
 		start_line = 2,
 		end_line = 3,
-		scope = "range",
 	}
 
 	anchors.place(comment, namespace)
@@ -34,17 +32,14 @@ test("marks active comments stale when reviewed text changes", function()
 	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "one", "review me", "three" })
 	local comment = {
 		bufnr = bufnr,
-		line = 2,
 		start_line = 2,
 		target = "review me",
-		fingerprint = anchors.fingerprint("review me"),
 	}
 
 	anchors.place(comment, namespace)
 	vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { "changed" })
 	assert_true(anchors.sync(comment, namespace))
 	assert_true(comment.stale)
-	assert_equal("reviewed text changed", comment.stale_reason)
 
 	vim.api.nvim_buf_delete(bufnr, { force = true })
 end)
@@ -54,7 +49,6 @@ test("relocates saved comments when their target moved", function()
 	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "intro", "before", "target one", "target two", "after" })
 	local comment = {
 		bufnr = bufnr,
-		line = 1,
 		start_line = 1,
 		end_line = 2,
 		target = "target one\ntarget two",
@@ -65,7 +59,6 @@ test("relocates saved comments when their target moved", function()
 	assert_true(anchors.resolve(comment))
 	assert_equal(3, comment.start_line)
 	assert_equal(4, comment.end_line)
-	assert_true(comment.relocated)
 	assert_true(not comment.stale)
 end)
 
@@ -74,14 +67,12 @@ test("marks saved comments stale when their target cannot be resolved", function
 	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "new code" })
 	local comment = {
 		bufnr = bufnr,
-		line = 1,
 		start_line = 1,
 		target = "old code",
 	}
 
 	assert_true(not anchors.resolve(comment))
 	assert_true(comment.stale)
-	assert_equal("reviewed text changed", comment.stale_reason)
 end)
 
 test("navigates through comments in file and line order", function()
@@ -91,9 +82,9 @@ test("navigates through comments in file and line order", function()
 		{ id = "R1", file = "a.lua", bufnr = 2, start_line = 3, end_line = 5 },
 	}
 
-	local next_comment = navigation.pick(comments, { bufnr = 2, file = "a.lua", line = 4 }, 1)
-	local previous_comment = navigation.pick(comments, { bufnr = 2, file = "a.lua", line = 4 }, -1)
-	local wrapped_comment = navigation.pick(comments, { id = "R3", bufnr = 3, file = "z.lua", line = 2 }, 1)
+	local next_comment = comment_model.pick(comments, { bufnr = 2, file = "a.lua", line = 4 }, 1)
+	local previous_comment = comment_model.pick(comments, { bufnr = 2, file = "a.lua", line = 4 }, -1)
+	local wrapped_comment = comment_model.pick(comments, { id = "R3", bufnr = 3, file = "z.lua", line = 2 }, 1)
 
 	assert_equal("R2", next_comment.id)
 	assert_equal("R3", previous_comment.id)
@@ -108,10 +99,8 @@ test("captures a normalized line range with surrounding context", function()
 
 	local captured = location.capture(1, 5, 3)
 
-	assert_equal(3, captured.line)
 	assert_equal(3, captured.start_line)
 	assert_equal(5, captured.end_line)
-	assert_equal("range", captured.scope)
 	assert_equal("three\nfour\nfive", captured.target)
 	assert_equal("two", captured.context_before[1])
 	assert_equal("six", captured.context_after[1])
@@ -157,7 +146,7 @@ test("returns to Normal mode after saving a comment", function()
 	vim.bo[original_buf].modified = false
 	vim.api.nvim_win_set_cursor(original_win, { 3, 0 })
 
-	ui.open_comment_window({ file = "lua/example.lua", line = 3, bufnr = original_buf }, function(comment)
+	ui.open_comment_window({ file = "lua/example.lua", start_line = 3, bufnr = original_buf }, function(comment)
 		saved_comment = comment
 	end)
 	assert_true(vim.api.nvim_get_current_win() ~= original_win, "comment editor did not open in a separate window")
@@ -183,7 +172,7 @@ test("opens the comment editor in a floating window", function()
 	local original_win = vim.api.nvim_get_current_win()
 	local original_buf = vim.api.nvim_get_current_buf()
 
-	ui.open_comment_window({ file = "lua/example.lua", line = 1, bufnr = original_buf }, function() end, nil, {
+	ui.open_comment_window({ file = "lua/example.lua", start_line = 1, bufnr = original_buf }, function() end, nil, {
 		layout = "float",
 		height = 6,
 		width = 40,

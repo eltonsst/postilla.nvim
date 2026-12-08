@@ -59,9 +59,6 @@ function M.buffer(root, sha, path)
 	local bufnr = vim.api.nvim_create_buf(false, true)
 	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
 	M.claim_name(bufnr, M.name(sha, path))
-	vim.bo[bufnr].buftype = "nofile"
-	vim.bo[bufnr].bufhidden = "hide"
-	vim.bo[bufnr].swapfile = false
 	vim.bo[bufnr].modifiable = false
 	vim.b[bufnr].postilla_blob = { root = root, sha = sha, path = path }
 
@@ -80,9 +77,7 @@ function M.placeholder()
 	local bufnr = vim.api.nvim_create_buf(false, true)
 	placeholder_count = placeholder_count + 1
 	M.claim_name(bufnr, string.format("postilla://empty/%d", placeholder_count))
-	vim.bo[bufnr].buftype = "nofile"
 	vim.bo[bufnr].bufhidden = "wipe"
-	vim.bo[bufnr].swapfile = false
 	vim.bo[bufnr].modifiable = false
 	return bufnr
 end

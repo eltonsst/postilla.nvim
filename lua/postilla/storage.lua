@@ -22,26 +22,19 @@ function M.setup(opts)
 	configured_state_dir = opts and opts.state_dir or nil
 end
 
-function M.root(override)
-	return vim.fs.normalize(override or configured_state_dir or vim.fs.joinpath(vim.fn.stdpath("state"), "postilla"))
+function M.root()
+	return vim.fs.normalize(configured_state_dir or vim.fs.joinpath(vim.fn.stdpath("state"), "postilla"))
 end
 
-function M.project_key(root)
+local function project_key(root)
 	local project_root = normalized_root(root)
 	local digest = vim.fn.sha256(project_root):sub(1, 12)
 	return string.format("%s-%s", safe_basename(project_root), digest)
 end
 
-function M.project_dir(root, state_root)
-	return vim.fs.joinpath(M.root(state_root), "projects", M.project_key(root))
-end
-
-function M.session_path(root, state_root)
-	return vim.fs.joinpath(M.project_dir(root, state_root), "session.json")
-end
-
-function M.last_review_path(root, state_root)
-	return vim.fs.joinpath(M.project_dir(root, state_root), "last-review.md")
+--- The directory with the state of the project at root.
+function M.project_dir(root)
+	return vim.fs.joinpath(M.root(), "projects", project_key(root))
 end
 
 function M.write(path, content)

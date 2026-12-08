@@ -7,12 +7,10 @@ local M = {}
 local namespace = vim.api.nvim_create_namespace("postilla-unified")
 local comment_namespace = vim.api.nvim_create_namespace("postilla-unified-comments")
 local buffers = {}
-local rows_by_buffer = {}
--- Per buffer: the line-number extmark of each row, the row the cursor is on,
--- and the rows marked for a comment being written.
-local numbers_by_buffer = {}
--- Per buffer: the first row of every block of changed rows.
-local starts_by_buffer = {}
+-- Per rendered buffer: rows; starts, the first row of every block of changed
+-- rows; the line-number text and extmark of each row; cursor, the row the
+-- cursor is on; and marked, the rows a comment is being written for.
+local drawn = {}
 
 local LINE_HIGHLIGHT = {
 	added = "PostillaDiffAdded",
@@ -245,7 +243,7 @@ function M.info(bufnr)
 end
 
 function M.rows_of(bufnr)
-	return rows_by_buffer[bufnr] or {}
+	return drawn[bufnr] and drawn[bufnr].rows or {}
 end
 
 --- Return the read-only buffer that shows a file's unified diff.
@@ -258,9 +256,6 @@ function M.buffer(root, path)
 
 	local bufnr = vim.api.nvim_create_buf(false, true)
 	blobs.claim_name(bufnr, string.format("postilla://unified/%s", path))
-	vim.bo[bufnr].buftype = "nofile"
-	vim.bo[bufnr].bufhidden = "hide"
-	vim.bo[bufnr].swapfile = false
 	vim.bo[bufnr].modifiable = false
 	vim.b[bufnr].postilla_unified = { root = root, path = path }
 
@@ -272,9 +267,7 @@ function M.buffer(root, path)
 	vim.api.nvim_create_autocmd("BufWipeout", {
 		buffer = bufnr,
 		callback = function()
-			rows_by_buffer[bufnr] = nil
-			numbers_by_buffer[bufnr] = nil
-			starts_by_buffer[bufnr] = nil
+			drawn[bufnr] = nil
 		end,
 	})
 	vim.api.nvim_create_autocmd("CursorMoved", {
@@ -286,6 +279,32 @@ function M.buffer(root, path)
 
 	buffers[key] = bufnr
 	return bufnr
+end
+
+-- Draw the number and sign of a row. The rows a comment is being written for
+-- win over the cursor's row, so the whole range stays marked.
+local function set_number(bufnr, index)
+	local state = drawn[bufnr]
+	local row = state and state.rows[index]
+	if not row then
+		return
+	end
+	local highlight = NUMBER_HIGHLIGHT[row.kind]
+	if state.marked and index >= state.marked[1] and index <= state.marked[2] then
+		highlight = MARKED_NUMBER_HIGHLIGHT
+	elseif index == state.cursor then
+		highlight = CURSOR_NUMBER_HIGHLIGHT
+	end
+	state.marks[index] = vim.api.nvim_buf_set_extmark(bufnr, namespace, index - 1, 0, {
+		id = state.marks[index],
+		virt_text = {
+			{ state.numbers[index], highlight },
+			{ SIGN[row.kind] .. " ", SIGN_HIGHLIGHT[row.kind] },
+		},
+		virt_text_pos = "inline",
+		right_gravity = false,
+		line_hl_group = LINE_HIGHLIGHT[row.kind],
+	})
 end
 
 --- Fill the buffer with the rows, colour removed and added lines, and show
@@ -307,89 +326,51 @@ function M.render(bufnr, rows)
 	vim.bo[bufnr].modifiable = false
 	vim.api.nvim_buf_clear_namespace(bufnr, namespace, 0, -1)
 
-	local numbers = { marks = {}, texts = {}, cursor = nil, marked = nil }
-	local starts = {}
+	drawn[bufnr] = { rows = rows, starts = {}, numbers = {}, marks = {} }
 	for index, row in ipairs(rows) do
-		numbers.texts[index] = string.format(number_format, row.old or "", row.new or "")
-		numbers.marks[index] = vim.api.nvim_buf_set_extmark(bufnr, namespace, index - 1, 0, {
-			virt_text = {
-				{ numbers.texts[index], NUMBER_HIGHLIGHT[row.kind] },
-				{ SIGN[row.kind] .. " ", SIGN_HIGHLIGHT[row.kind] },
-			},
-			virt_text_pos = "inline",
-			right_gravity = false,
-			line_hl_group = LINE_HIGHLIGHT[row.kind],
-		})
+		drawn[bufnr].numbers[index] = string.format(number_format, row.old or "", row.new or "")
+		set_number(bufnr, index)
 		if row.kind ~= "context" and (index == 1 or rows[index - 1].kind == "context") then
-			table.insert(starts, index)
+			table.insert(drawn[bufnr].starts, index)
 		end
 	end
-
 	highlight_changed_words(bufnr, rows)
-	rows_by_buffer[bufnr] = rows
-	numbers_by_buffer[bufnr] = numbers
-	starts_by_buffer[bufnr] = starts
 end
 
 --- The first line of every block of changed lines.
 function M.change_starts(bufnr)
-	return starts_by_buffer[bufnr] or {}
-end
-
--- Redraw the number of a row. The lines a comment is being written for win
--- over the cursor's line, so the whole range stays marked.
-local function set_number(bufnr, numbers, index)
-	local row = M.rows_of(bufnr)[index]
-	if not row or not numbers.marks[index] then
-		return
-	end
-	local highlight = NUMBER_HIGHLIGHT[row.kind]
-	if numbers.marked and index >= numbers.marked[1] and index <= numbers.marked[2] then
-		highlight = MARKED_NUMBER_HIGHLIGHT
-	elseif index == numbers.cursor then
-		highlight = CURSOR_NUMBER_HIGHLIGHT
-	end
-	vim.api.nvim_buf_set_extmark(bufnr, namespace, index - 1, 0, {
-		id = numbers.marks[index],
-		virt_text = {
-			{ numbers.texts[index], highlight },
-			{ SIGN[row.kind] .. " ", SIGN_HIGHLIGHT[row.kind] },
-		},
-		virt_text_pos = "inline",
-		right_gravity = false,
-		line_hl_group = LINE_HIGHLIGHT[row.kind],
-	})
+	return drawn[bufnr] and drawn[bufnr].starts or {}
 end
 
 --- Draw the number of the cursor's line in the current-line colour, like the
 --- number column of a normal buffer. On a changed line the diff colour hides
 --- the cursor line highlight, so this is what shows where the cursor is.
 function M.highlight_cursor_number(bufnr, line)
-	local numbers = numbers_by_buffer[bufnr]
-	if not numbers or numbers.cursor == line then
+	local state = drawn[bufnr]
+	if not state or state.cursor == line then
 		return
 	end
-	local previous = numbers.cursor
-	numbers.cursor = line
+	local previous = state.cursor
+	state.cursor = line
 	if previous then
-		set_number(bufnr, numbers, previous)
+		set_number(bufnr, previous)
 	end
-	set_number(bufnr, numbers, line)
+	set_number(bufnr, line)
 end
 
 --- Mark the numbers of rows first to last, while a comment is written for
 --- them. The rows keep their diff colour, so it stays visible whether the
 --- comment is about added or removed lines. Without rows, clear the mark.
 function M.mark_rows(bufnr, first, last)
-	local numbers = numbers_by_buffer[bufnr]
-	if not numbers then
+	local state = drawn[bufnr]
+	if not state then
 		return
 	end
-	local previous = numbers.marked
-	numbers.marked = first and { first, last } or nil
-	for _, range in ipairs({ previous or { 1, 0 }, numbers.marked or { 1, 0 } }) do
+	local previous = state.marked
+	state.marked = first and { first, last } or nil
+	for _, range in ipairs({ previous or { 1, 0 }, state.marked or { 1, 0 } }) do
 		for index = range[1], range[2] do
-			set_number(bufnr, numbers, index)
+			set_number(bufnr, index)
 		end
 	end
 end
@@ -406,12 +387,7 @@ function M.find_line(bufnr, side, line)
 end
 
 function M.first_change(bufnr)
-	for index, row in ipairs(M.rows_of(bufnr)) do
-		if row.kind ~= "context" then
-			return index
-		end
-	end
-	return nil
+	return M.change_starts(bufnr)[1]
 end
 
 --- Translate a buffer line to the side and line of the version it shows.
@@ -429,14 +405,19 @@ end
 --- Return the first line of the next (direction 1) or previous (direction -1)
 --- block of changed lines, or nil when there is none.
 function M.next_change(bufnr, line, direction)
-	local rows = M.rows_of(bufnr)
-	local index = line + direction
-	while index >= 1 and index <= #rows do
-		local starts_block = rows[index].kind ~= "context" and (index == 1 or rows[index - 1].kind == "context")
-		if starts_block then
-			return index
+	local starts = M.change_starts(bufnr)
+	if direction > 0 then
+		for _, start in ipairs(starts) do
+			if start > line then
+				return start
+			end
 		end
-		index = index + direction
+	else
+		for index = #starts, 1, -1 do
+			if starts[index] < line then
+				return starts[index]
+			end
+		end
 	end
 	return nil
 end
@@ -516,8 +497,7 @@ function M.draw_comments(bufnr, comments, options)
 
 	for _, comment in ipairs(comments) do
 		local side = comment.side == "old" and "old" or "new"
-		local start_line = comment.start_line or comment.line
-		local line = M.find_line(bufnr, side, comment.end_line or start_line)
+		local line = M.find_line(bufnr, side, comment.end_line or comment.start_line)
 
 		if line and cards then
 			vim.api.nvim_buf_set_extmark(bufnr, comment_namespace, line - 1, 0, {
@@ -525,13 +505,7 @@ function M.draw_comments(bufnr, comments, options)
 			})
 		elseif line then
 			vim.api.nvim_buf_set_extmark(bufnr, comment_namespace, line - 1, 0, {
-				virt_text = markers.label_chunks(
-					comment.id,
-					comment.comment,
-					start_line,
-					comment.end_line,
-					comment.stale
-				),
+				virt_text = markers.label_chunks(comment),
 				virt_text_pos = "eol",
 				hl_mode = "combine",
 			})

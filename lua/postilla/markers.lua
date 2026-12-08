@@ -1,3 +1,4 @@
+local comment_model = require("postilla.comment")
 local highlights = require("postilla.highlights")
 local icons = require("postilla.icons")
 local text = require("postilla.text")
@@ -20,23 +21,6 @@ local SIGN_PRIORITY = 15
 
 local sign_namespace = vim.api.nvim_create_namespace("postilla-comment-ranges")
 
-local CHANGE_LABELS = {
-	["+"] = "added",
-	["-"] = "removed",
-}
-
-local function first_and_last(comment)
-	local first = comment.start_line or comment.line
-	return first, math.max(comment.end_line or first, first)
-end
-
-local function range_label(start_line, end_line)
-	if start_line and end_line and end_line > start_line then
-		return string.format("%d-%d", start_line, end_line)
-	end
-	return nil
-end
-
 --- Shorten the first line of a comment to max_width cells. A comment with
 --- more lines ends with an ellipsis too, to show there is more to read.
 function M.preview(comment_text, max_width)
@@ -53,36 +37,25 @@ end
 
 --- The chunks of an end-of-line marker: the symbol, id, and range in the
 --- marker colour, then a preview of the comment in a quieter one.
-function M.label_chunks(id, comment_text, start_line, end_line, stale)
+function M.label_chunks(comment)
 	highlights.setup()
 	local symbols = icons.get()
-	local label = (stale and symbols.stale or symbols.comment) .. " " .. id
-	local range = range_label(start_line, end_line)
-	if range then
-		label = label .. " " .. range
+	local label = (comment.stale and symbols.stale or symbols.comment) .. " " .. comment.id
+	if comment.end_line then
+		label = label .. " " .. comment_model.lines(comment)
 	end
 	return {
-		{ label, stale and "PostillaMarkerStale" or "PostillaMarker" },
-		{ "  " .. M.preview(comment_text, PREVIEW_WIDTH), "PostillaMarkerText" },
+		{ label, comment.stale and "PostillaMarkerStale" or "PostillaMarker" },
+		{ "  " .. M.preview(comment.comment, PREVIEW_WIDTH), "PostillaMarkerText" },
 	}
-end
-
---- The text of an end-of-line marker, for example "◆ R1 4-7  Review this".
-function M.format_virt_text(id, comment_text, start_line, end_line, stale)
-	local label = ""
-	for _, chunk in ipairs(M.label_chunks(id, comment_text, start_line, end_line, stale)) do
-		label = label .. chunk[1]
-	end
-	return label
 end
 
 -- "lines 4-7 · added", or "line 12" for an unchanged line, and "stale"
 -- when the code no longer matches.
 local function card_meta(comment)
 	local separator = icons.get().separator
-	local first, last = first_and_last(comment)
-	local meta = last > first and string.format("lines %d-%d", first, last) or string.format("line %d", first)
-	local change = CHANGE_LABELS[comment.change_type]
+	local meta = (comment.end_line and "lines " or "line ") .. comment_model.lines(comment)
+	local change = comment_model.CHANGE_LABELS[comment.change_type]
 	if change then
 		meta = string.format("%s %s %s", meta, separator, change)
 	end
@@ -261,9 +234,8 @@ function M.place(comment, namespace, options)
 	options = options or {}
 
 	local line_count = vim.api.nvim_buf_line_count(comment.bufnr)
-	local first, last = first_and_last(comment)
-	first = math.min(math.max(first or 1, 1), line_count)
-	last = math.min(math.max(last or first, first), line_count)
+	local first = math.min(comment.start_line, line_count)
+	local last = math.min(comment.end_line or first, line_count)
 	comment.sign_ids = place_range_signs(comment, first, last)
 
 	if options.style == "virtual_line" then
@@ -277,13 +249,7 @@ function M.place(comment, namespace, options)
 	end
 
 	return vim.api.nvim_buf_set_extmark(comment.bufnr, namespace, last - 1, 0, {
-		virt_text = M.label_chunks(
-			comment.id,
-			comment.comment,
-			comment.start_line or comment.line,
-			comment.end_line,
-			comment.stale
-		),
+		virt_text = M.label_chunks(comment),
 		virt_text_pos = "eol",
 		-- Keep the line's diff colour behind the marker.
 		hl_mode = "combine",

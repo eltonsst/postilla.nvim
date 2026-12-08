@@ -47,6 +47,8 @@
 - The comment window uses its own `postilla-comment` filetype instead of
   `markdown`, so Markdown plugins no longer render a comment while it is
   written.
+- The comment window at the bottom no longer shows the cursor line highlight
+  of the window it was opened from.
 - Files panel lines show the file name first, with a file-type icon when
   mini.icons or nvim-web-devicons is installed, then the directory dimmed and
   shortened from the left, and the comment and line counts aligned on the
@@ -82,6 +84,10 @@
   and saves feedback without clearing the active session.
 - Session files use schema version 4, which adds the diff review and the side
   of each comment. Older session files still load.
+- Session files no longer store the unused `line`, `scope`, and `fingerprint`
+  comment fields. Older session files still load.
+- `]r` / `[r` keep comments that start on the same line in the order they
+  were written. They compared ids as text, so R10 came before R2.
 - A branch review follows the fork point after a rebase onto a newer base,
   instead of comparing against the commit the branch used to start from.
 - The files panel uses fixed columns, tints the current file's row, dims

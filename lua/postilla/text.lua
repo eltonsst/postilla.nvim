@@ -2,6 +2,12 @@
 -- character is never cut in half and wide characters keep columns aligned.
 local M = {}
 
+--- Text for a winbar or statusline, with "%" doubled so it is not read as
+--- an item.
+function M.escape(value)
+	return (tostring(value):gsub("%%", "%%%%"))
+end
+
 function M.width(text)
 	return vim.fn.strdisplaywidth(text)
 end

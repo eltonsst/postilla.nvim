@@ -162,9 +162,7 @@ end
 
 local function create_panel_buffer()
 	local bufnr = vim.api.nvim_create_buf(false, true)
-	vim.bo[bufnr].buftype = "nofile"
 	vim.bo[bufnr].bufhidden = "wipe"
-	vim.bo[bufnr].swapfile = false
 	vim.bo[bufnr].filetype = "postilla-panel"
 	vim.bo[bufnr].modifiable = false
 	blobs.claim_name(bufnr, "postilla://files")
@@ -443,14 +441,8 @@ function M.group_under_cursor()
 	return view.line_groups[vim.api.nvim_win_get_cursor(view.panel_win)[1]]
 end
 
--- Winbar items. Text from the review is escaped, so a "%" in a path or a
--- revision name is not read as a winbar item.
-local function escape(value)
-	return (tostring(value):gsub("%%", "%%%%"))
-end
-
 local function dim(value)
-	return "%#PostillaPanelDim#" .. escape(value) .. "%*"
+	return "%#PostillaPanelDim#" .. text.escape(value) .. "%*"
 end
 
 -- The file name, after its directory dimmed.
@@ -458,18 +450,18 @@ local function path_label(path)
 	local name = vim.fs.basename(path)
 	local directory = vim.fs.dirname(path)
 	if directory == "." or directory == "" then
-		return escape(name)
+		return text.escape(name)
 	end
-	return dim(directory .. "/") .. escape(name)
+	return dim(directory .. "/") .. text.escape(name)
 end
 
 local function progress_bar(done, total, width)
 	local symbols = icons.get()
 	local filled = total > 0 and math.floor(done / total * width + 0.5) or 0
 	return "%#PostillaProgressDone#"
-		.. escape(string.rep(symbols.progress_done, filled))
+		.. text.escape(string.rep(symbols.progress_done, filled))
 		.. "%#PostillaProgressTodo#"
-		.. escape(string.rep(symbols.progress_todo, width - filled))
+		.. text.escape(string.rep(symbols.progress_todo, width - filled))
 		.. "%*"
 end
 
@@ -538,7 +530,7 @@ local function file_status(winid, side)
 		local stale = view.handlers.stale_count and view.handlers.stale_count(view.file) or 0
 		local group = stale > 0 and "PostillaPanelStale" or "PostillaPanelComments"
 		local symbol = stale > 0 and symbols.stale or symbols.comment
-		table.insert(items, "%#" .. group .. "#" .. escape(symbol .. " " .. count) .. "%*")
+		table.insert(items, "%#" .. group .. "#" .. text.escape(symbol .. " " .. count) .. "%*")
 	end
 	return table.concat(items, "   ")
 end
@@ -556,7 +548,7 @@ local function panel_winbar(winid)
 	local room = vim.api.nvim_win_get_width(winid) - text.width(base) - #sha - #count - 6
 	local bar_width = math.min(room, 10)
 	local bar = bar_width >= 4 and (progress_bar(reviewed, total, bar_width) .. " ") or ""
-	return " " .. escape(base) .. " " .. dim(sha) .. "%<%=" .. bar .. count .. " "
+	return " " .. text.escape(base) .. " " .. dim(sha) .. "%<%=" .. bar .. count .. " "
 end
 
 local function old_winbar()
@@ -570,7 +562,7 @@ local function old_winbar()
 
 	local review = view.review
 	local symbols = icons.get()
-	local parts = { " %#PostillaPanelRemoved#-%* ", escape(review.base_ref), " ", dim(short_sha(review.base)) }
+	local parts = { " %#PostillaPanelRemoved#-%* ", text.escape(review.base_ref), " ", dim(short_sha(review.base)) }
 	-- The path is the same as on the right, unless the file was renamed or
 	-- deleted. A narrow window shortens it from the left ("%<").
 	local old_path = review_model.old_path(file)
@@ -607,7 +599,7 @@ local function unified_winbar(winid)
 	local symbols = icons.get()
 	local label = path_label(file.path)
 	if file.old_path and file.old_path ~= file.path then
-		label = path_label(file.old_path) .. " " .. escape(symbols.arrow) .. " " .. label
+		label = path_label(file.old_path) .. " " .. text.escape(symbols.arrow) .. " " .. label
 	end
 	local status = file_status(winid, "new")
 	return " %<"

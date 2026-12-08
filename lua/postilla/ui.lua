@@ -1,3 +1,4 @@
+local comment_model = require("postilla.comment")
 local highlights = require("postilla.highlights")
 local icons = require("postilla.icons")
 local text = require("postilla.text")
@@ -9,10 +10,6 @@ local source_namespace = vim.api.nvim_create_namespace("postilla-comment-source"
 local placeholder_namespace = vim.api.nvim_create_namespace("postilla-comment-placeholder")
 
 local PLACEHOLDER = "Feedback for the agent"
-local CHANGE_LABELS = {
-	["+"] = "added",
-	["-"] = "removed",
-}
 
 --- Border for Postilla's floating windows. The user's 'winborder' option
 --- (Neovim 0.11+) wins; without it the border is rounded. Returns the border
@@ -29,21 +26,15 @@ function M.float_border()
 end
 
 local function location_label(location)
-	local first_line = location.start_line or location.line
-	if location.end_line and location.end_line > first_line then
-		return string.format("%s:%d-%d", location.file, first_line, location.end_line)
-	end
-	return string.format("%s:%d", location.file, first_line)
+	return location.file .. ":" .. comment_model.lines(location)
 end
 
 local function create_comment_buffer(initial_text)
 	local bufnr = vim.api.nvim_create_buf(false, true)
-	vim.bo[bufnr].buftype = "nofile"
 	vim.bo[bufnr].bufhidden = "wipe"
 	-- Its own filetype, so no Markdown plugin renders the comment while it is
 	-- written.
 	vim.bo[bufnr].filetype = "postilla-comment"
-	vim.bo[bufnr].swapfile = false
 
 	if initial_text and initial_text ~= "" then
 		vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.split(initial_text, "\n", { plain = true }))
@@ -52,29 +43,30 @@ local function create_comment_buffer(initial_text)
 	return bufnr
 end
 
-local function open_float(bufnr, location, options)
-	local width = math.min(options.width or 80, math.floor(vim.o.columns * 0.8))
-	local height = math.min(options.height or 12, math.floor(vim.o.lines * 0.4))
-	local row = math.floor((vim.o.lines - height) / 2)
-	local col = math.floor((vim.o.columns - width) / 2)
+-- A centred float showing bufnr, entered, with title on its border if it has
+-- one.
+local function open_float(bufnr, width, height, title)
 	local border, has_title = M.float_border()
-
 	return vim.api.nvim_open_win(bufnr, true, {
 		relative = "editor",
 		width = width,
 		height = height,
-		row = row,
-		col = col,
+		row = math.floor((vim.o.lines - height) / 2),
+		col = math.floor((vim.o.columns - width) / 2),
 		style = "minimal",
 		border = border,
-		title = has_title and string.format(" Review %s ", location_label(location)) or nil,
+		title = has_title and title or nil,
 		title_pos = has_title and "center" or nil,
 	})
 end
 
--- A split opened from a diff window inherits its diff settings. Reset them, so
+-- A window across the bottom of the editor showing bufnr, entered. A split
+-- opened from a diff window inherits its diff settings. They are reset, so
 -- the new window does not scroll together with the diff.
-local function detach_from_diff(winid)
+local function open_bottom_split(bufnr, height, winbar)
+	vim.cmd(string.format("botright %dsplit", height))
+	local winid = vim.api.nvim_get_current_win()
+	vim.api.nvim_win_set_buf(winid, bufnr)
 	for name, value in pairs({
 		diff = false,
 		scrollbind = false,
@@ -82,24 +74,22 @@ local function detach_from_diff(winid)
 		foldmethod = "manual",
 		foldenable = false,
 		foldcolumn = "0",
+		winfixheight = true,
+		winbar = winbar,
 	}) do
 		vim.api.nvim_set_option_value(name, value, { win = winid, scope = "local" })
 	end
-end
-
-local function escape(value)
-	return (tostring(value):gsub("%%", "%%%%"))
+	vim.api.nvim_win_set_height(winid, height)
+	return winid
 end
 
 -- "added lines" or "removed line", for a comment on changed lines of a diff.
 local function change_label(location)
-	local change = CHANGE_LABELS[location.change_type]
+	local change = comment_model.CHANGE_LABELS[location.change_type]
 	if not change then
 		return nil
 	end
-	local first_line = location.start_line or location.line
-	local count = (location.end_line or first_line) - first_line + 1
-	return string.format("%s %s", change, count == 1 and "line" or "lines")
+	return change .. (location.end_line and " lines" or " line")
 end
 
 local function key_hint(key, action)
@@ -110,11 +100,11 @@ end
 local function comment_winbar(location, options, editing)
 	local parts = {
 		" %#PostillaMarker#",
-		escape(icons.get().comment),
+		text.escape(icons.get().comment),
 		"%* %#Title#",
-		escape(editing and location.id and ("Edit " .. location.id) or "New comment"),
+		text.escape(editing and location.id and ("Edit " .. location.id) or "New comment"),
 		"%*  ",
-		escape(location_label(location)),
+		text.escape(location_label(location)),
 	}
 	local change = change_label(location)
 	if change then
@@ -130,24 +120,6 @@ local function comment_winbar(location, options, editing)
 		" ",
 	})
 	return table.concat(parts)
-end
-
-local function open_bottom_split(bufnr, location, options, editing)
-	local max_height = math.max(3, math.floor(vim.o.lines * 0.4))
-	local height = math.min(math.max(3, math.floor(options.height or 10)), max_height)
-	vim.cmd(string.format("botright %dsplit", height))
-
-	local winid = vim.api.nvim_get_current_win()
-	vim.api.nvim_win_set_buf(winid, bufnr)
-	detach_from_diff(winid)
-	for name, value in pairs({ number = false, relativenumber = false, signcolumn = "no", list = false }) do
-		vim.api.nvim_set_option_value(name, value, { win = winid, scope = "local" })
-	end
-	vim.api.nvim_win_set_height(winid, height)
-	vim.wo[winid].winfixheight = true
-	vim.wo[winid].winbar = comment_winbar(location, options, editing)
-
-	return winid
 end
 
 -- Tell whether a window shows a number or sign column to mark lines in.
@@ -169,7 +141,7 @@ local function source_highlight(source_winid, location, source_range)
 	if source_range then
 		first_line, last_line = source_range[1], source_range[2]
 	elseif location.bufnr and source_bufnr == location.bufnr then
-		first_line = location.start_line or location.line
+		first_line = location.start_line
 		last_line = location.end_line or first_line
 	else
 		return nil
@@ -257,9 +229,24 @@ function M.open_comment_window(location, on_confirm, initial_text, options)
 	local winid
 
 	if layout == "float" then
-		winid = open_float(bufnr, location, options)
-	elseif layout == "bottom" then
-		winid = open_bottom_split(bufnr, location, options, editing)
+		local width = math.min(options.width or 80, math.floor(vim.o.columns * 0.8))
+		local height = math.min(options.height or 12, math.floor(vim.o.lines * 0.4))
+		winid = open_float(bufnr, width, height, string.format(" Review %s ", location_label(location)))
+	else
+		local max_height = math.max(3, math.floor(vim.o.lines * 0.4))
+		local height = math.min(math.max(3, math.floor(options.height or 10)), max_height)
+		winid = open_bottom_split(bufnr, height, comment_winbar(location, options, editing))
+		-- A split copies the options of the window it was opened from, so turn
+		-- off what does not belong in a text box, such as the cursor line.
+		for name, value in pairs({
+			number = false,
+			relativenumber = false,
+			signcolumn = "no",
+			list = false,
+			cursorline = false,
+		}) do
+			vim.api.nvim_set_option_value(name, value, { win = winid, scope = "local" })
+		end
 	end
 
 	vim.wo[winid].wrap = true
@@ -332,25 +319,19 @@ end
 function M.open_preview(output, line_map, on_copy, on_jump)
 	local source_winid = vim.api.nvim_get_current_win()
 	local bufnr = vim.api.nvim_create_buf(false, true)
-	vim.bo[bufnr].buftype = "nofile"
 	vim.bo[bufnr].bufhidden = "wipe"
-	vim.bo[bufnr].swapfile = false
 	vim.bo[bufnr].filetype = "markdown"
 	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.split(output, "\n", { plain = true }))
 	vim.bo[bufnr].modifiable = false
 	vim.bo[bufnr].readonly = true
 
 	local height = math.min(20, math.max(8, math.floor(vim.o.lines * 0.45)))
-	vim.cmd(string.format("botright %dsplit", height))
-	local winid = vim.api.nvim_get_current_win()
-	vim.api.nvim_win_set_buf(winid, bufnr)
-	detach_from_diff(winid)
+	local separator = icons.get().separator
+	local winbar =
+		string.format(" Postilla Preview %s <C-s> copy %s <CR> jump %s q close ", separator, separator, separator)
+	local winid = open_bottom_split(bufnr, height, winbar)
 	vim.wo[winid].wrap = true
 	vim.wo[winid].linebreak = true
-	vim.wo[winid].winfixheight = true
-	local separator = icons.get().separator
-	vim.wo[winid].winbar =
-		string.format(" Postilla Preview %s <C-s> copy %s <CR> jump %s q close ", separator, separator, separator)
 
 	local function close_preview()
 		if vim.api.nvim_win_is_valid(winid) then
@@ -377,9 +358,7 @@ end
 function M.open_help(lines)
 	local bufnr = vim.api.nvim_create_buf(false, true)
 	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-	vim.bo[bufnr].buftype = "nofile"
 	vim.bo[bufnr].bufhidden = "wipe"
-	vim.bo[bufnr].swapfile = false
 	vim.bo[bufnr].modifiable = false
 	vim.bo[bufnr].filetype = "postilla-help"
 
@@ -387,21 +366,8 @@ function M.open_help(lines)
 	for _, line in ipairs(lines) do
 		width = math.max(width, vim.fn.strdisplaywidth(line))
 	end
-	width = math.min(width + 1, vim.o.columns - 4)
-	local height = math.min(#lines, vim.o.lines - 4)
-	local border, has_title = M.float_border()
-
-	local winid = vim.api.nvim_open_win(bufnr, true, {
-		relative = "editor",
-		width = width,
-		height = height,
-		row = math.floor((vim.o.lines - height) / 2),
-		col = math.floor((vim.o.columns - width) / 2),
-		style = "minimal",
-		border = border,
-		title = has_title and " Postilla " or nil,
-		title_pos = has_title and "center" or nil,
-	})
+	local winid =
+		open_float(bufnr, math.min(width + 1, vim.o.columns - 4), math.min(#lines, vim.o.lines - 4), " Postilla ")
 
 	local function close()
 		if vim.api.nvim_win_is_valid(winid) then

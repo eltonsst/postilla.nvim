@@ -1,11 +1,11 @@
 local anchors = require("postilla.anchors")
 local blobs = require("postilla.blobs")
+local comment_model = require("postilla.comment")
 local git = require("postilla.git")
 local hunks = require("postilla.hunks")
 local icons = require("postilla.icons")
 local location = require("postilla.location")
 local markers = require("postilla.markers")
-local navigation = require("postilla.navigation")
 local paths = require("postilla.paths")
 local revdiff = require("postilla.revdiff")
 local review_model = require("postilla.review")
@@ -39,18 +39,15 @@ local config = {
 	},
 }
 
+-- The project of the session, or of the current buffer before there is one.
+local function project_root()
+	return state.root or paths.project_root_for(vim.api.nvim_buf_get_name(0))
+end
+
 local function next_comment_id()
 	local id = "R" .. state.next_id
 	state.next_id = state.next_id + 1
 	return id
-end
-
-local function line_label(comment)
-	local first_line = comment.start_line or comment.line
-	if comment.end_line and comment.end_line > first_line then
-		return string.format("%d-%d", first_line, comment.end_line)
-	end
-	return tostring(first_line)
 end
 
 local function marker_options(comment)
@@ -100,7 +97,7 @@ end
 
 local function sync_comments()
 	for _, comment in ipairs(state.comments) do
-		local previous_start = comment.start_line or comment.line
+		local previous_start = comment.start_line
 		local previous_end = comment.end_line
 		local previous_stale = comment.stale
 		if
@@ -131,25 +128,10 @@ local function refresh_buffer_markers(bufnrs)
 end
 
 local function add_comment(review_location, comment_text)
-	local id = next_comment_id()
-	local comment = {
-		id = id,
-		bufnr = review_location.bufnr,
-		root = review_location.root,
-		file = review_location.file,
-		line = review_location.line,
-		start_line = review_location.start_line or review_location.line,
-		end_line = review_location.end_line,
-		change_type = review_location.change_type or " ",
-		scope = review_location.scope or "line",
-		side = review_location.side,
-		base = review_location.base,
-		target = review_location.target,
-		fingerprint = review_location.fingerprint,
-		context_before = review_location.context_before,
-		context_after = review_location.context_after,
-		comment = comment_text,
-	}
+	local comment = comment_model.new(review_location)
+	comment.id = next_comment_id()
+	comment.comment = comment_text
+	comment.bufnr = review_location.bufnr
 
 	restore_extmark(comment)
 
@@ -432,13 +414,7 @@ review_handlers = {
 		return review_model.comment_count(file, state.comments)
 	end,
 	stale_count = function(file)
-		local count = 0
-		for _, comment in ipairs(review_model.file_comments(file, state.comments)) do
-			if comment.stale then
-				count = count + 1
-			end
-		end
-		return count
+		return #comment_model.stale(review_model.file_comments(file, state.comments))
 	end,
 	file_comments = function(file)
 		return review_model.file_comments(file, state.comments)
@@ -482,7 +458,7 @@ function M.start(options)
 	end
 
 	state.active = true
-	local root = location.project_root_for_current_buffer()
+	local root = project_root()
 
 	if session.load(root, state, restore_extmark) then
 		if quiet then
@@ -522,7 +498,7 @@ function M.comment(start_line, end_line)
 	ui.open_comment_window(review_location, function(comment)
 		local stored = add_comment(review_location, comment)
 		vim.notify(
-			string.format("Stored review comment %s for %s:%s", stored.id, stored.file, line_label(stored)),
+			string.format("Stored review comment %s for %s:%s", stored.id, stored.file, comment_model.lines(stored)),
 			vim.log.levels.INFO
 		)
 	end, nil, window_options)
@@ -544,7 +520,7 @@ function M.diff(base_ref, options)
 		M.start({ quiet = true })
 	end
 
-	local root = state.root or location.project_root_for_current_buffer()
+	local root = project_root()
 	if not git.is_repository(root) then
 		vim.notify("PostillaDiff needs a Git repository", vim.log.levels.ERROR)
 		return false
@@ -713,7 +689,7 @@ function M.restore_after_session()
 		end
 	end
 
-	local root = state.root or location.project_root_for_current_buffer()
+	local root = project_root()
 	if vim.fn.filereadable(session.path(root)) ~= 1 or not M.diff(nil, { resume = true }) then
 		return true
 	end
@@ -767,7 +743,7 @@ end
 
 --- Revisions offered as completion for :PostillaDiff.
 function M.diff_refs()
-	return git.refs(state.root or location.project_root_for_current_buffer())
+	return git.refs(project_root())
 end
 
 local function step_file(direction)
@@ -815,19 +791,11 @@ function M.toggle_reviewed()
 	end
 end
 
-local function stale_comment_ids()
-	sync_comments()
-	local ids = {}
-	for _, comment in ipairs(state.comments) do
-		if comment.stale then
-			table.insert(ids, comment.id)
-		end
-	end
-	return ids
-end
-
 local function review_output()
-	local stale_ids = stale_comment_ids()
+	sync_comments()
+	local stale_ids = vim.tbl_map(function(comment)
+		return comment.id
+	end, comment_model.stale(state.comments))
 	if #stale_ids > 0 then
 		vim.notify(
 			string.format(
@@ -897,12 +865,7 @@ function M.status()
 	sync_comments()
 	local session_status = state.active and "active" or "inactive"
 	local message = string.format("Postilla session: %s\nComments: %d", session_status, #state.comments)
-	local stale_count = 0
-	for _, comment in ipairs(state.comments) do
-		if comment.stale then
-			stale_count = stale_count + 1
-		end
-	end
+	local stale_count = #comment_model.stale(state.comments)
 	if stale_count > 0 then
 		message = message .. string.format("\nStale: %d", stale_count)
 	end
@@ -920,7 +883,7 @@ function M.status()
 	local latest = state.comments[#state.comments]
 
 	if latest then
-		message = message .. string.format("\nLatest: %s at %s:%s", latest.id, latest.file, line_label(latest))
+		message = message .. string.format("\nLatest: %s at %s:%s", latest.id, latest.file, comment_model.lines(latest))
 	end
 
 	vim.notify(message, vim.log.levels.INFO)
@@ -937,12 +900,12 @@ function M.list()
 
 	for _, comment in ipairs(state.comments) do
 		local first_line = vim.split(comment.comment, "\n", { plain = true })[1] or ""
-		local range = comment.end_line and string.format(" [%s]", line_label(comment)) or ""
+		local range = comment.end_line and string.format(" [%s]", comment_model.lines(comment)) or ""
 		local stale = comment.stale and " [stale]" or ""
 
 		table.insert(items, {
 			bufnr = comment.bufnr,
-			lnum = comment.start_line or comment.line,
+			lnum = comment.start_line,
 			col = 1,
 			text = string.format("%s%s%s: %s", comment.id, range, stale, first_line),
 		})
@@ -973,7 +936,7 @@ local function jump_to_comment(comment)
 		return false
 	end
 
-	local line = comment.start_line or comment.line
+	local line = comment.start_line
 	local on_old_side = comment.side == "old"
 	local file = review_file_for(comment)
 	local in_review_tab = view.in_review_tab()
@@ -1005,11 +968,10 @@ function M.preview()
 		return
 	end
 
-	local output = review_output()
+	local output, line_map = review_output()
 	if not output then
 		return
 	end
-	local _, line_map = revdiff.build_index(state.comments)
 	ui.open_preview(output, line_map, function()
 		vim.fn.setreg("+", output)
 		vim.notify(string.format("Copied %d Postilla comment(s)", #state.comments), vim.log.levels.INFO)
@@ -1044,7 +1006,7 @@ local function navigate(direction)
 			bufnr = session.buffer_for_file(state.review.root, file)
 		end
 	end
-	local comment = navigation.pick(state.comments, {
+	local comment = comment_model.pick(state.comments, {
 		id = state.current_comment_id,
 		bufnr = bufnr,
 		file = file,
@@ -1058,7 +1020,10 @@ local function navigate(direction)
 	if not jump_to_comment(comment) then
 		return
 	end
-	vim.notify(string.format("%s at %s:%s", comment.id, comment.file, line_label(comment)), vim.log.levels.INFO)
+	vim.notify(
+		string.format("%s at %s:%s", comment.id, comment.file, comment_model.lines(comment)),
+		vim.log.levels.INFO
+	)
 end
 
 function M.next()
@@ -1069,61 +1034,59 @@ function M.previous()
 	navigate(-1)
 end
 
-function M.delete(id)
+--- The comment with the id the user gave command, or nil after a message.
+local function find_comment(id, command)
 	id = vim.trim(id or "")
-
 	if id == "" then
-		vim.notify("PostillaDelete requires a comment id, for example R1", vim.log.levels.WARN)
-		return
+		vim.notify(command .. " requires a comment id, for example R1", vim.log.levels.WARN)
+		return nil
 	end
 
 	for index, comment in ipairs(state.comments) do
 		if comment.id == id then
-			markers.delete(comment, state.namespace)
-			anchors.delete(comment, state.anchor_namespace)
-
-			table.remove(state.comments, index)
-			if #state.comments == 0 and not state.review then
-				session.delete(state.root)
-			else
-				save_session()
-			end
-			view.refresh_panel()
-			view.refresh_comments()
-			vim.notify(string.format("Deleted Postilla comment %s", id), vim.log.levels.INFO)
-			return
+			return comment, index
 		end
 	end
-
 	vim.notify(string.format("Postilla comment %s not found", id), vim.log.levels.WARN)
+	return nil
 end
 
-function M.edit(id)
-	id = vim.trim(id or "")
-
-	if id == "" then
-		vim.notify("PostillaEdit requires a comment id, for example R1", vim.log.levels.WARN)
+function M.delete(id)
+	local comment, index = find_comment(id, "PostillaDelete")
+	if not comment then
 		return
 	end
 
-	for _, comment in ipairs(state.comments) do
-		if comment.id == id then
-			anchors.sync(comment, state.anchor_namespace)
-			local window_options = vim.tbl_deep_extend("force", config.comment_window, {
-				comment_count = #state.comments,
-			})
-			ui.open_comment_window(comment, function(updated_comment)
-				comment.comment = updated_comment
-				markers.refresh(comment, state.namespace, marker_options(comment))
-				save_session()
-				view.refresh_comments()
-				vim.notify(string.format("Updated Postilla comment %s", id), vim.log.levels.INFO)
-			end, comment.comment, window_options)
-			return
-		end
+	markers.delete(comment, state.namespace)
+	anchors.delete(comment, state.anchor_namespace)
+	table.remove(state.comments, index)
+	if #state.comments == 0 and not state.review then
+		session.delete(state.root)
+	else
+		save_session()
+	end
+	view.refresh_panel()
+	view.refresh_comments()
+	vim.notify(string.format("Deleted Postilla comment %s", comment.id), vim.log.levels.INFO)
+end
+
+function M.edit(id)
+	local comment = find_comment(id, "PostillaEdit")
+	if not comment then
+		return
 	end
 
-	vim.notify(string.format("Postilla comment %s not found", id), vim.log.levels.WARN)
+	anchors.sync(comment, state.anchor_namespace)
+	local window_options = vim.tbl_deep_extend("force", config.comment_window, {
+		comment_count = #state.comments,
+	})
+	ui.open_comment_window(comment, function(comment_text)
+		comment.comment = comment_text
+		markers.refresh(comment, state.namespace, marker_options(comment))
+		save_session()
+		view.refresh_comments()
+		vim.notify(string.format("Updated Postilla comment %s", comment.id), vim.log.levels.INFO)
+	end, comment.comment, window_options)
 end
 
 function M.abort()

@@ -21,22 +21,14 @@ function M.compute(old_lines, new_lines)
 	}) or {}
 end
 
---- Tell whether a line of the old version was removed or changed.
-function M.is_removed(hunks, line)
-	for _, hunk in ipairs(hunks) do
-		local old_start, old_count = hunk[1], hunk[2]
-		if old_count > 0 and line >= old_start and line < old_start + old_count then
-			return true
-		end
-	end
-	return false
-end
+-- Where a version's lines are in a hunk: its start, then its count.
+local OLD, NEW = 1, 3
 
---- Tell whether a line of the new version was added or changed.
-function M.is_added(hunks, line)
+-- Tell whether the lines first_line to last_line of a version overlap a change.
+local function touches_change(hunks, version, first_line, last_line)
 	for _, hunk in ipairs(hunks) do
-		local new_start, new_count = hunk[3], hunk[4]
-		if new_count > 0 and line >= new_start and line < new_start + new_count then
+		local start, count = hunk[version], hunk[version + 1]
+		if count > 0 and first_line < start + count and last_line >= start then
 			return true
 		end
 	end
@@ -70,23 +62,15 @@ end
 --- removed or changed. Otherwise returns "context" and the matching range in
 --- the new version.
 function M.classify_old_range(hunks, first_line, last_line)
-	for line = first_line, last_line do
-		if M.is_removed(hunks, line) then
-			return "removed"
-		end
+	if touches_change(hunks, OLD, first_line, last_line) then
+		return "removed"
 	end
-
 	return "context", M.to_new_line(hunks, first_line), M.to_new_line(hunks, last_line)
 end
 
 --- Tell whether a range of the new version touches added or changed lines.
 function M.new_range_is_added(hunks, first_line, last_line)
-	for line = first_line, last_line do
-		if M.is_added(hunks, line) then
-			return true
-		end
-	end
-	return false
+	return touches_change(hunks, NEW, first_line, last_line)
 end
 
 return M

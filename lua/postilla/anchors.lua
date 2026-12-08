@@ -8,10 +8,8 @@ local function target_lines(comment)
 end
 
 local function set_location(comment, first_line, last_line)
-	comment.line = first_line
 	comment.start_line = first_line
 	comment.end_line = last_line > first_line and last_line or nil
-	comment.scope = last_line > first_line and "range" or "line"
 end
 
 local function matches_at(lines, target, first_line)
@@ -53,37 +51,25 @@ local function context_score(lines, comment, first_line, last_line)
 	return score
 end
 
-function M.fingerprint(target)
-	return vim.fn.sha256(target or "")
-end
-
+--- Find the comment's text in its buffer: at the saved line, or else the one
+--- match with the best context around it. Sets comment.stale when the text
+--- is gone or cannot be told apart, and returns whether it was found.
 function M.resolve(comment)
 	if not comment.bufnr or not vim.api.nvim_buf_is_valid(comment.bufnr) then
 		comment.stale = true
-		comment.stale_reason = "file is missing"
 		return false
 	end
 
 	local target = target_lines(comment)
 	if not target then
 		comment.stale = false
-		comment.stale_reason = nil
 		return true
-	end
-	if comment.fingerprint and comment.fingerprint ~= M.fingerprint(comment.target) then
-		comment.stale = true
-		comment.stale_reason = "saved target fingerprint is invalid"
-		return false
 	end
 
 	local lines = vim.api.nvim_buf_get_lines(comment.bufnr, 0, -1, false)
-	local saved_start = comment.start_line or comment.line or 1
-	local saved_end = saved_start + #target - 1
-
-	if matches_at(lines, target, saved_start) then
-		set_location(comment, saved_start, saved_end)
+	if matches_at(lines, target, comment.start_line) then
+		set_location(comment, comment.start_line, comment.start_line + #target - 1)
 		comment.stale = false
-		comment.stale_reason = nil
 		return true
 	end
 
@@ -98,31 +84,16 @@ function M.resolve(comment)
 			})
 		end
 	end
+	table.sort(candidates, function(left, right)
+		return left.score > right.score
+	end)
 
-	if #candidates == 1 then
-		set_location(comment, candidates[1].first_line, candidates[1].last_line)
-		comment.stale = false
-		comment.stale_reason = nil
-		comment.relocated = true
-		return true
+	local best, runner_up = candidates[1], candidates[2]
+	comment.stale = not best or (runner_up ~= nil and runner_up.score == best.score)
+	if not comment.stale then
+		set_location(comment, best.first_line, best.last_line)
 	end
-
-	if #candidates > 1 then
-		table.sort(candidates, function(left, right)
-			return left.score > right.score
-		end)
-		if candidates[1].score > candidates[2].score then
-			set_location(comment, candidates[1].first_line, candidates[1].last_line)
-			comment.stale = false
-			comment.stale_reason = nil
-			comment.relocated = true
-			return true
-		end
-	end
-
-	comment.stale = true
-	comment.stale_reason = #candidates == 0 and "reviewed text changed" or "reviewed text is ambiguous"
-	return false
+	return not comment.stale
 end
 
 function M.place(comment, namespace)
@@ -131,8 +102,8 @@ function M.place(comment, namespace)
 	end
 
 	local line_count = vim.api.nvim_buf_line_count(comment.bufnr)
-	local first_line = math.min(math.max(comment.start_line or comment.line or 1, 1), line_count)
-	local last_line = math.min(math.max(comment.end_line or first_line, first_line), line_count)
+	local first_line = math.min(comment.start_line, line_count)
+	local last_line = math.min(comment.end_line or first_line, line_count)
 
 	comment.anchor_id = vim.api.nvim_buf_set_extmark(comment.bufnr, namespace, first_line - 1, 0, {
 		id = comment.anchor_id,
@@ -173,7 +144,6 @@ function M.sync(comment, namespace)
 	end
 
 	comment.stale = false
-	comment.stale_reason = nil
 	return true
 end
 

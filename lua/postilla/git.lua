@@ -172,7 +172,7 @@ function M.parse_numstat(output)
 end
 
 local function untracked_entry(root, path)
-	local entry = { status = "A", path = path, untracked = true }
+	local entry = { status = "A", path = path }
 	local full_path = vim.fs.joinpath(root, path)
 	local stat = vim.uv.fs_stat(full_path)
 

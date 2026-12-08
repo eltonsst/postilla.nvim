@@ -1,11 +1,6 @@
 local paths = require("postilla.paths")
-local anchors = require("postilla.anchors")
 
 local M = {}
-
-function M.project_root_for_current_buffer()
-	return paths.project_root_for(vim.api.nvim_buf_get_name(0))
-end
 
 --- Capture the reviewed lines and their context. Without options it reads
 --- the current buffer. options.bufnr selects another buffer, and options.root
@@ -29,18 +24,14 @@ function M.capture(context_lines, start_line, end_line, options)
 	local target_lines = vim.api.nvim_buf_get_lines(bufnr, first_line - 1, last_line, false)
 	local context_after =
 		vim.api.nvim_buf_get_lines(bufnr, last_line, math.min(line_count, last_line + context_lines), false)
-	local is_range = last_line > first_line
 
 	return {
 		bufnr = bufnr,
 		root = root,
 		file = options.file or paths.relative_path(root, path),
-		line = first_line,
 		start_line = first_line,
-		end_line = is_range and last_line or nil,
-		scope = is_range and "range" or "line",
+		end_line = last_line > first_line and last_line or nil,
 		target = table.concat(target_lines, "\n"),
-		fingerprint = anchors.fingerprint(table.concat(target_lines, "\n")),
 		context_before = context_before,
 		context_after = context_after,
 	}

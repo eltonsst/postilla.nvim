@@ -1,37 +1,12 @@
 local blobs = require("postilla.blobs")
+local comment_model = require("postilla.comment")
 local review_model = require("postilla.review")
 local storage = require("postilla.storage")
 
 local M = {}
 
-function M.path(root, state_root)
-	return storage.session_path(root, state_root)
-end
-
-function M.serializable_comments(comments)
-	local serialized = {}
-
-	for _, comment in ipairs(comments) do
-		table.insert(serialized, {
-			id = comment.id,
-			root = comment.root,
-			file = comment.file,
-			line = comment.line,
-			start_line = comment.start_line or comment.line,
-			end_line = comment.end_line,
-			change_type = comment.change_type or " ",
-			scope = comment.scope or "line",
-			side = comment.side == "old" and "old" or nil,
-			base = comment.side == "old" and comment.base or nil,
-			target = comment.target,
-			fingerprint = comment.fingerprint,
-			context_before = comment.context_before,
-			context_after = comment.context_after,
-			comment = comment.comment,
-		})
-	end
-
-	return serialized
+function M.path(root)
+	return vim.fs.joinpath(storage.project_dir(root), "session.json")
 end
 
 function M.save(state)
@@ -44,7 +19,7 @@ function M.save(state)
 		version = 4,
 		root = state.root,
 		next_id = state.next_id,
-		comments = M.serializable_comments(state.comments),
+		comments = vim.tbl_map(comment_model.new, state.comments),
 		review = state.review and review_model.serialize(state.review) or nil,
 	}
 
@@ -114,24 +89,8 @@ function M.load(root, state, restore_extmark)
 	state.buffers = {}
 
 	for _, saved_comment in ipairs(data.comments) do
-		local comment = {
-			id = saved_comment.id,
-			root = saved_comment.root or root,
-			file = saved_comment.file,
-			line = saved_comment.start_line or saved_comment.line,
-			start_line = saved_comment.start_line or saved_comment.line,
-			end_line = saved_comment.end_line,
-			change_type = saved_comment.change_type or " ",
-			scope = saved_comment.scope or "line",
-			side = saved_comment.side == "old" and "old" or nil,
-			base = saved_comment.base,
-			target = saved_comment.target,
-			fingerprint = saved_comment.fingerprint,
-			context_before = saved_comment.context_before or {},
-			context_after = saved_comment.context_after or {},
-			comment = saved_comment.comment or "",
-		}
-
+		local comment = comment_model.new(saved_comment)
+		comment.root = comment.root or root
 		comment.bufnr = M.buffer_for_comment(comment)
 		restore_extmark(comment)
 		table.insert(state.comments, comment)
